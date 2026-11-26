@@ -2,14 +2,14 @@
 // Relay users often keep every relay here with a name of their own, a URL and a password (= API key).
 // These live in settings.json `proxies`, not in secrets.json.
 import { setFieldValue } from './detect.js';
+import { extensionRoot } from './extension-path.js';
 
 let ctx = null;
 let modPromise = null;
 
 function loadModule() {
-    // public/scripts/extensions/third-party/<this>/src/proxy.js -> public/scripts/openai.js
-    // Same URL as ST's own import, so this is the live module and its `proxies` array.
-    if (!modPromise) modPromise = import('../../../../openai.js').catch(err => {
+    // Load the same host URL as ST to get its live `proxies` array.
+    if (!modPromise) modPromise = import(new URL('../../../openai.js', extensionRoot).href).catch(err => {
         console.warn('[API Vault] ST openai module not reachable, proxy presets are read-only', err);
         return null;
     });

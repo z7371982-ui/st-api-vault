@@ -5,6 +5,7 @@
 // Automatic checks read public files from the confirmed install or bundled release source.
 // Failures stay quiet; manual checks discover the repository and report the reason.
 import { store } from './store.js';
+import { extensionRoot } from './extension-path.js';
 import { compareVersions, normNotices, majorNoticeToPrompt, renderNotice, esc } from './vault.js';
 
 const TITLE = '通用钥匙API管理器';
@@ -15,8 +16,7 @@ const TIMEOUT = 8000;
 // Failed lookups can be retried; after success, later checks only read GitHub files
 // to avoid repeating git operations alongside ST's "管理扩展" updater.
 const RECHECK_MS = 10 * 60 * 1000;
-// public/scripts/extensions/third-party/<folder>/src/update.js -> "<folder>"
-const FOLDER = decodeURIComponent(new URL('..', import.meta.url).pathname.split('/').filter(Boolean).pop() || '');
+const FOLDER = decodeURIComponent(extensionRoot.pathname.split('/').filter(Boolean).pop() || '');
 
 let ctx = null;
 let git = null;
@@ -185,7 +185,7 @@ async function runCheck(prompt, manual) {
     state.busy = true;
     emit();
     try {
-        const local = await getJson(new URL('../manifest.json', import.meta.url).href).catch(err => {
+        const local = await getJson(new URL('manifest.json', extensionRoot).href).catch(err => {
             throw new Error(`读取本地版本失败：${errorReason(err)}`);
         });
         state.local = String(local?.version || '');

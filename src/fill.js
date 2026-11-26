@@ -1,6 +1,7 @@
 // Focus-driven filling. The credential field the user last clicked into is the target,
 // so no plugin has to integrate with the vault: focus its URL or key box, pick a profile, done.
 import { store } from './store.js';
+import { extensionRoot } from './extension-path.js';
 import {
     KIND, classifyElement, findPartner, findModelField, fingerprint, scopeTitle, fieldLabel, setFieldValue, defaultVisible,
     eventTarget, deepActiveElement, shadowRootOf, closestComposed, fieldPlace,
@@ -442,7 +443,7 @@ function targetHost() {
 }
 
 // Page styles do not reach into a shadow root, so our stylesheet is linked into each one we mount in.
-const STYLE_URL = new URL('../style.css', import.meta.url).href;
+const STYLE_URL = new URL('style.css', extensionRoot).href;
 const styledRoots = new WeakSet();
 function ensureStyles(host) {
     const root = shadowRootOf(host);

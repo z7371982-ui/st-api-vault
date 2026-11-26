@@ -3,6 +3,7 @@
 // and falls back to the raw /api/secrets endpoints otherwise.
 import { hostOf } from './vault.js';
 import { setFieldValue } from './detect.js';
+import { extensionRoot } from './extension-path.js';
 
 let ctx = null;
 let modPromise = null;
@@ -50,8 +51,8 @@ const PROXY_SOURCES = new Set(['claude', 'openai', 'mistralai', 'makersuite', 'v
 const NOT_A_KEY = /_url$|_id$|_json$/;
 
 function loadModule() {
-    // public/scripts/extensions/third-party/<this>/src/st.js -> public/scripts/secrets.js
-    if (!modPromise) modPromise = import('../../../../secrets.js').catch(err => {
+    // Resolve the host module from the published extension directory.
+    if (!modPromise) modPromise = import(new URL('../../../secrets.js', extensionRoot).href).catch(err => {
         console.warn('[API Vault] ST secrets module not reachable, using raw endpoints', err);
         return null;
     });
