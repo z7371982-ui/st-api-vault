@@ -44,11 +44,28 @@ const PROVIDERS = {
 // e.g. makersuite keeps its model in google_model and #model_google_select.
 const MODEL_FIELD = { makersuite: 'google' };
 
+// Secret slot -> the chat completion source that reads it (ST's apiSourceConfig in openai.js).
+const SLOT_SOURCE = {
+    api_key_opencode: 'opencode',
+    api_key_openai: 'openai', api_key_claude: 'claude', api_key_openrouter: 'openrouter', api_key_ai21: 'ai21',
+    api_key_makersuite: 'makersuite', api_key_vertexai: 'vertexai', api_key_mistralai: 'mistralai',
+    api_key_custom: 'custom', api_key_cohere: 'cohere', api_key_perplexity: 'perplexity', api_key_groq: 'groq',
+    api_key_electronhub: 'electronhub', api_key_chutes: 'chutes', api_key_nanogpt: 'nanogpt',
+    api_key_deepseek: 'deepseek', api_key_aimlapi: 'aimlapi', api_key_xai: 'xai', api_key_pollinations: 'pollinations',
+    api_key_moonshot: 'moonshot', api_key_fireworks: 'fireworks', api_key_cometapi: 'cometapi',
+    api_key_azure_openai: 'azure_openai', api_key_zai: 'zai', api_key_siliconflow: 'siliconflow',
+    api_key_workers_ai: 'workers_ai', api_key_minimax: 'minimax',
+};
+
 // Chat completion sources that honour the reverse proxy settings (ST's proxySupportedSources).
 const PROXY_SOURCES = new Set(['claude', 'openai', 'mistralai', 'makersuite', 'vertexai', 'deepseek', 'xai', 'zai', 'moonshot']);
 
 // URLs, ids and JSON blobs live in the same store but are not pasteable API keys.
 const NOT_A_KEY = /_url$|_id$|_json$/;
+
+function currentMainApi() {
+    return document.getElementById('main_api')?.value ?? globalThis.SillyTavern?.getContext?.()?.mainApi;
+}
 
 function loadModule() {
     // Resolve the host module from the published extension directory.
@@ -337,10 +354,58 @@ export const st = {
         return 'OpenAI';
     },
 
+    /**
+     * Makes ST actually send through the secret slot it was just given. A key written to, say,
+     * api_key_custom does nothing while ST is on another chat completion source, or while a reverse proxy
+     * preset is selected (proxy URL + password win over the key slot). Before this, "用于酒馆" reported
+     * success but the chat kept going to the previous relay.
+     * @returns {string} what had to change, '' when nothing did
+     */
+    useSlot(slot) {
+        const source = SLOT_SOURCE[slot];
+        const selector = document.getElementById('chat_completion_source');
+        if (!source || !selector || ![...selector.options].some(option => option.value === source)) return '';
+        const s = ctx.chatCompletionSettings;
+        const $ = globalThis.jQuery;
+        const pick = (id, value) => {
+            const sel = document.getElementById(id);
+            if (!sel || sel.value === value || ![...sel.options].some(o => o.value === value)) return false;
+            sel.value = value;
+            if ($) $(sel).trigger('change');
+            else sel.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+        };
+        const changed = [];
+        // getContext() is a snapshot; the live API is whatever ST's own selector shows.
+        if (currentMainApi() !== 'openai' && pick('main_api', 'openai')) changed.push('切到聊天补全');
+        if (pick('chat_completion_source', source)) changed.push('切换聊天补全来源');
+        // The key slot is ignored while a proxy preset is active for this source; drop back to "None".
+        if (s?.reverse_proxy && PROXY_SOURCES.has(source) && pick('openai_proxy_preset', 'None')) {
+            changed.push('关闭反向代理预设');
+        }
+        return changed.join('、');
+    },
+
+    /**
+     * The chat completion source ST is set to right now, when that source cannot use a reverse proxy but
+     * takes its own URL + key: "自定义（兼容 OpenAI）". Profiles applied there should stay there instead of
+     * turning ST into "OpenAI + 反向代理", which users read as the switch having gone wrong.
+     */
+    keepsOwnUrl() {
+        const source = ctx.chatCompletionSettings?.chat_completion_source;
+        return currentMainApi() === 'openai' && source === 'custom' ? 'api_key_custom' : '';
+    },
+
+    usesSecretSlot(slot) {
+        const source = SLOT_SOURCE[slot];
+        if (source && (currentMainApi() !== 'openai' || ctx.chatCompletionSettings?.chat_completion_source !== source)) return false;
+        return !this.proxyInUse();
+    },
+
     /** Whether ST is sending through a reverse proxy right now; its API key slot is ignored then. */
     proxyInUse() {
         const s = ctx.chatCompletionSettings;
-        return !!s?.reverse_proxy && PROXY_SOURCES.has(s.chat_completion_source);
+        return currentMainApi() === 'openai' && !!s?.reverse_proxy && PROXY_SOURCES.has(s.chat_completion_source);
     },
 
     currentModel() {

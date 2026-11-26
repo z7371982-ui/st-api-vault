@@ -203,6 +203,8 @@ const up = n => n.parentElement || (isShadowRoot(n.parentNode) ? n.parentNode : 
 function findNearby(el, predicate, { isVisible = defaultVisible, maxDepth = 5 } = {}) {
     let node = up(el);
     for (let depth = 0; node && depth < maxDepth; depth++, node = up(node)) {
+        // Different extensions share these containers. Fields from unrelated forms must not be paired.
+        if (node.matches?.('body, html, #extensions_settings, #extensions_settings2')) break;
         const all = [...node.querySelectorAll(FIELD_SELECTOR)];
         const self = all.indexOf(el);
         const matches = all.filter(c => c !== el && !c.disabled && predicate(c) && isVisible(c));

@@ -83,6 +83,8 @@ async function init() {
 
     const { eventSource, eventTypes } = ctx;
     const on = (name, fn) => eventTypes?.[name] && eventSource.on(eventTypes[name], fn);
+    on('MAIN_API_CHANGED', () => store.notify());
+    on('CHATCOMPLETION_SOURCE_CHANGED', () => store.notify());
     // New key saved in ST: import it. Deleted / switched / renamed in ST, or an extension
     // rewrote its settings: follow the change on linked profiles.
     const secretEvents = ['SECRET_WRITTEN', 'SECRET_DELETED', 'SECRET_ROTATED', 'SECRET_EDITED'];

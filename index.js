@@ -683,6 +683,7 @@ var up = (n) => n.parentElement || (isShadowRoot(n.parentNode) ? n.parentNode : 
 function findNearby(el, predicate, { isVisible = defaultVisible, maxDepth = 5 } = {}) {
   let node = up(el);
   for (let depth = 0; node && depth < maxDepth; depth++, node = up(node)) {
+    if (node.matches?.("body, html, #extensions_settings, #extensions_settings2")) break;
     const all = [...node.querySelectorAll(FIELD_SELECTOR)];
     const self = all.indexOf(el);
     const matches = all.filter((c) => c !== el && !c.disabled && predicate(c) && isVisible(c));
@@ -823,8 +824,40 @@ var PROVIDERS = {
   api_key_generic: ["Generic (OpenAI 兼容)", ""]
 };
 var MODEL_FIELD = { makersuite: "google" };
+var SLOT_SOURCE = {
+  api_key_opencode: "opencode",
+  api_key_openai: "openai",
+  api_key_claude: "claude",
+  api_key_openrouter: "openrouter",
+  api_key_ai21: "ai21",
+  api_key_makersuite: "makersuite",
+  api_key_vertexai: "vertexai",
+  api_key_mistralai: "mistralai",
+  api_key_custom: "custom",
+  api_key_cohere: "cohere",
+  api_key_perplexity: "perplexity",
+  api_key_groq: "groq",
+  api_key_electronhub: "electronhub",
+  api_key_chutes: "chutes",
+  api_key_nanogpt: "nanogpt",
+  api_key_deepseek: "deepseek",
+  api_key_aimlapi: "aimlapi",
+  api_key_xai: "xai",
+  api_key_pollinations: "pollinations",
+  api_key_moonshot: "moonshot",
+  api_key_fireworks: "fireworks",
+  api_key_cometapi: "cometapi",
+  api_key_azure_openai: "azure_openai",
+  api_key_zai: "zai",
+  api_key_siliconflow: "siliconflow",
+  api_key_workers_ai: "workers_ai",
+  api_key_minimax: "minimax"
+};
 var PROXY_SOURCES = /* @__PURE__ */ new Set(["claude", "openai", "mistralai", "makersuite", "vertexai", "deepseek", "xai", "zai", "moonshot"]);
 var NOT_A_KEY = /_url$|_id$|_json$/;
+function currentMainApi() {
+  return document.getElementById("main_api")?.value ?? globalThis.SillyTavern?.getContext?.()?.mainApi;
+}
 function loadModule() {
   if (!modPromise) modPromise = import(new URL("../../../secrets.js", extensionRoot).href).catch((err) => {
     console.warn("[API Vault] ST secrets module not reachable, using raw endpoints", err);
@@ -1078,10 +1111,53 @@ var st = {
     else sel.dispatchEvent(new Event("change", { bubbles: true }));
     return "OpenAI";
   },
+  /**
+   * Makes ST actually send through the secret slot it was just given. A key written to, say,
+   * api_key_custom does nothing while ST is on another chat completion source, or while a reverse proxy
+   * preset is selected (proxy URL + password win over the key slot). Before this, "用于酒馆" reported
+   * success but the chat kept going to the previous relay.
+   * @returns {string} what had to change, '' when nothing did
+   */
+  useSlot(slot) {
+    const source = SLOT_SOURCE[slot];
+    const selector = document.getElementById("chat_completion_source");
+    if (!source || !selector || ![...selector.options].some((option) => option.value === source)) return "";
+    const s = ctx2.chatCompletionSettings;
+    const $ = globalThis.jQuery;
+    const pick2 = (id, value) => {
+      const sel = document.getElementById(id);
+      if (!sel || sel.value === value || ![...sel.options].some((o) => o.value === value)) return false;
+      sel.value = value;
+      if ($) $(sel).trigger("change");
+      else sel.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    };
+    const changed = [];
+    if (currentMainApi() !== "openai" && pick2("main_api", "openai")) changed.push("切到聊天补全");
+    if (pick2("chat_completion_source", source)) changed.push("切换聊天补全来源");
+    if (s?.reverse_proxy && PROXY_SOURCES.has(source) && pick2("openai_proxy_preset", "None")) {
+      changed.push("关闭反向代理预设");
+    }
+    return changed.join("、");
+  },
+  /**
+   * The chat completion source ST is set to right now, when that source cannot use a reverse proxy but
+   * takes its own URL + key: "自定义（兼容 OpenAI）". Profiles applied there should stay there instead of
+   * turning ST into "OpenAI + 反向代理", which users read as the switch having gone wrong.
+   */
+  keepsOwnUrl() {
+    const source = ctx2.chatCompletionSettings?.chat_completion_source;
+    return currentMainApi() === "openai" && source === "custom" ? "api_key_custom" : "";
+  },
+  usesSecretSlot(slot) {
+    const source = SLOT_SOURCE[slot];
+    if (source && (currentMainApi() !== "openai" || ctx2.chatCompletionSettings?.chat_completion_source !== source)) return false;
+    return !this.proxyInUse();
+  },
   /** Whether ST is sending through a reverse proxy right now; its API key slot is ignored then. */
   proxyInUse() {
     const s = ctx2.chatCompletionSettings;
-    return !!s?.reverse_proxy && PROXY_SOURCES.has(s.chat_completion_source);
+    return currentMainApi() === "openai" && !!s?.reverse_proxy && PROXY_SOURCES.has(s.chat_completion_source);
   },
   currentModel() {
     const s = ctx2.chatCompletionSettings;
@@ -1631,7 +1707,7 @@ function requireLiveProfile(p, sourceRef) {
 }
 function isActiveInST(p) {
   if (p.proxyRef && !p.proxyMissing && activeProxy && p.proxyRef.name === activeProxy && st.proxyInUse()) return true;
-  return !!p.stRef && !p.stMissing && !st.proxyInUse() && activeRefs.has(refKey(p.stRef));
+  return !!p.stRef && !p.stMissing && activeRefs.has(refKey(p.stRef)) && st.usesSecretSlot(p.stRef.key);
 }
 async function linkNewProxy(p) {
   if (!p.url) return "";
@@ -2214,7 +2290,8 @@ async function syncToST(profile, target2, { remember = true } = {}) {
   const p = store.get(profile.id) || profile;
   requireLiveProfile(p);
   const maskedOnly = !p.key && p.stRef && !p.stMissing ? p.stRef.key : "";
-  const slotTarget = target2 || (p.syncTarget && p.syncTarget !== "none" ? p.syncTarget : "") || maskedOnly;
+  const followCustom = !target2 && !p.syncTarget && p.key && p.url ? st.keepsOwnUrl() : "";
+  const slotTarget = target2 || (p.syncTarget && p.syncTarget !== "none" ? p.syncTarget : "") || maskedOnly || followCustom;
   if (!slotTarget) {
     if (!p.url) throw new Error("这个配置没有填地址，没法设成反向代理");
     busyUntil = Date.now() + 3e3;
@@ -2235,7 +2312,7 @@ async function syncToST(profile, target2, { remember = true } = {}) {
   busyUntil = Date.now() + 3e3;
   const key = await resolveKey(p);
   const linked = p.stRef?.key === slot && !p.stMissing;
-  const syncTarget = remember ? slot : p.syncTarget;
+  const syncTarget = remember && !followCustom ? slot : p.syncTarget;
   const unchanged = linked && (!key || p.syncedHash === hashKey(key));
   const same = !unchanged && key ? await st.findSame(slot, key) : null;
   requireLiveProfile(p);
@@ -2261,10 +2338,11 @@ async function syncToST(profile, target2, { remember = true } = {}) {
     throw new Error("只有掩码，没有密钥原文，无法写入酒馆");
   }
   if (slot === "api_key_custom" && p.url) st.setCustomUrl(p.url);
+  const switched = remember ? st.useSlot(slot) : "";
   if (p.model) st.applyModel(p.model);
   store.touch(p.id);
   await reconcile();
-  return st.providerName(slot);
+  return switched ? `${st.providerName(slot)}（已自动${switched}）` : st.providerName(slot);
 }
 
 // src/probe.js
@@ -3943,7 +4021,7 @@ function card(p, bindings) {
         </div>
         ${badges || p.tags.length ? `<div class="avm-card-meta">${badges}${p.tags.map((x) => `<span class="avm-tag">#${esc(x)}</span>`).join("")}</div>` : ""}
         <div class="avm-card-actions">
-            <button type="button" class="avm-btn is-primary" data-act="sync" ${(p.key || p.stRef && !p.stMissing || p.proxyRef && !p.proxyMissing) && !active ? "" : "disabled"} title="${active ? "酒馆已经在用这个配置" : p.syncTarget || !p.key && p.stRef ? "设为酒馆 API 密钥栏当前使用的密钥" : "在酒馆的代理预设里选中它（没有的话会先创建）"}">
+            <button type="button" class="avm-btn is-primary" data-act="sync" ${(p.key || p.stRef && !p.stMissing || p.proxyRef && !p.proxyMissing) && !active ? "" : "disabled"} title="${active ? "酒馆已经在用这个配置" : "按此配置的「在酒馆里怎么用」设置启用"}">
                 <i class="fa-solid fa-plug"></i>${active ? "使用中" : "用于酒馆"}
             </button>
             <button type="button" class="avm-icon-btn" data-act="test" ${testing.has(p.id) ? "disabled" : ""} title="测试连接并获取模型列表" aria-label="测试 ${esc(p.name)} 的连接">
@@ -4083,7 +4161,7 @@ function editView() {
                         ${slots.map((k) => `<option value="${esc(k)}" ${k === current2 ? "selected" : ""}>${esc(st.providerName(k))} 密钥</option>`).join("")}
                     </optgroup>
                 </select>
-                <span class="avm-hint">默认存成酒馆「反向代理 → 代理预设」里的一项，点「用于酒馆」就是在下拉框里选中它。只有直接用官方 API、不走反代时，才需要选下面的密钥栏。</span>
+                <span class="avm-hint">默认存成酒馆「反向代理 → 代理预设」里的一项，点「用于酒馆」就是在下拉框里选中它。酒馆当前的聊天补全来源是「自定义（兼容 OpenAI）」时，会直接填进它的端点和密钥，来源保持不变。只有直接用官方 API、不走反代时，才需要选下面的密钥栏。</span>
             </label>
             <label class="avm-label">备注
                 <textarea name="note" rows="2" placeholder="额度、到期时间、用途……">${esc(v.note)}</textarea>
@@ -5409,6 +5487,8 @@ async function init() {
   document.getElementById("extensionsMenuButton")?.addEventListener("click", () => setTimeout(updateBadges, 0));
   const { eventSource, eventTypes } = ctx10;
   const on = (name, fn) => eventTypes?.[name] && eventSource.on(eventTypes[name], fn);
+  on("MAIN_API_CHANGED", () => store.notify());
+  on("CHATCOMPLETION_SOURCE_CHANGED", () => store.notify());
   const secretEvents = ["SECRET_WRITTEN", "SECRET_DELETED", "SECRET_ROTATED", "SECRET_EDITED"];
   for (const name of secretEvents) on(name, () => scheduleSync({ secrets: true, discover: name === "SECRET_WRITTEN" }));
   const legacyEvents = secretEvents.some((name) => !eventTypes?.[name]);
