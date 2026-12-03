@@ -5,8 +5,8 @@
     "optional": [],
     "js": "index.js",
     "css": "style.css",
-    "author": "",
-    "version": "0.2.15",
+    "author": "z7371982-ui",
+    "version": "0.2.15+iphonie.2",
     "homePage": "https://github.com/z7371982-ui/st-api-vault",
     "update_branch": "main"
 }

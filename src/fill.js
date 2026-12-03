@@ -2,6 +2,7 @@
 // so no plugin has to integrate with the vault: focus its URL or key box, pick a profile, done.
 import { store } from './store.js';
 import { extensionRoot } from './extension-path.js';
+import { openPhoneDocument, phoneFieldExposed, phoneFrame, phoneFields, phoneRect, watchPhone } from './iphonie.js';
 import {
     KIND, classifyElement, findPartner, findModelField, fingerprint, scopeTitle, fieldLabel, setFieldValue, defaultVisible,
     eventTarget, deepActiveElement, shadowRootOf, closestComposed, fieldPlace,
@@ -68,6 +69,8 @@ function emit() {
 /** The field the vault would fill right now, or null once it went away (drawer closed, popup gone). */
 export function currentTarget() {
     if (!target?.el.isConnected || !defaultVisible(target.el)) return null;
+    const phone = phoneFrame(target.el);
+    if (phone && (!phone.isConnected || !phone.parentElement?.open || phone.contentDocument !== target.el.ownerDocument)) return null;
     const { el, kind } = target;
     return { el, kind, scope: scopeTitle(el), label: fieldLabel(el), binding: fieldBinding(el) };
 }
@@ -157,6 +160,10 @@ function rememberField(el) {
 
 /** The bound field on the page right now, or null when its plugin window is not open. */
 function findField(fp, kind) {
+    if (fp.startsWith('iphonie:')) {
+        const fields = openPhoneDocument()?.querySelectorAll('input[data-field],textarea[data-field]') || [];
+        return Array.from(fields).find(el => defaultVisible(el) && fingerprint(el) === fp) || null;
+    }
     const known = liveFields.get(fp);
     if (known?.isConnected) return known;
     for (const tree of [document, ...knownRoots]) {
@@ -299,7 +306,11 @@ export async function fillProfile(profile, el = target?.el, { quiet = false, kee
             return false;
         }
     }
+    const phone = phoneFrame(el);
+    const destination = target;
     const key = await resolveKey(profile);
+    if (phone && (!phone.parentElement?.open || phone.contentDocument !== el.ownerDocument || !el.isConnected
+        || target !== destination || el.closest('[hidden],[inert]'))) return false;
     const p = store.get(profile.id) || profile;
     const values = { [KIND.URL]: p.url, [KIND.KEY]: key };
     if (!values[kind]) {
@@ -321,7 +332,8 @@ export async function fillProfile(profile, el = target?.el, { quiet = false, kee
     const conflict = (keepFilled && ((currentUrl && !sameUrl(currentUrl, p.url)) || (currentKey && currentKey !== key)))
         || (keyField && key && urlField && !p.url)
         || (urlField && p.url && keyField && currentKey && !key && !sameUrl(currentUrl, p.url));
-    if (conflict) {
+    const masked = phone && keyField && /已保存/.test(keyField.placeholder);
+    if (conflict || (masked && (quiet || (!key && urlField && !sameUrl(currentUrl, p.url))))) {
         if (!quiet) toastr.warning('当前地址和密钥无法与该配置配对，请补全配置或先核对输入框', TITLE);
         return false;
     }
@@ -333,13 +345,13 @@ export async function fillProfile(profile, el = target?.el, { quiet = false, kee
 
     filling = true;
     try {
-        for (const [f, k] of todo) {
-            setFieldValue(f, values[k]);
+        const writes = todo.map(([f, k]) => [f, values[k]]);
+        if (fillModel) writes.push([modelEl, p.model]);
+        // iPhonie can redraw the form when it saves the key. Update its other drafts first.
+        if (phone) writes.sort(([a], [b]) => Number(a === keyField) - Number(b === keyField));
+        for (const [f, value] of writes) {
+            setFieldValue(f, value);
             flash(f);
-        }
-        if (fillModel) {
-            setFieldValue(modelEl, p.model);
-            flash(modelEl);
         }
     } finally {
         filling = false;
@@ -427,6 +439,7 @@ function containsFixed(n) {
  *     This works for windows inside a shadow root too; our stylesheet is linked in there (see mount).
  */
 function hostFor(el) {
+    if (phoneFrame(el)) return phoneFrame(el).parentElement;
     const host = closestComposed(el, 'dialog[open]') || floatingWindowOf(el) || document.body;
     // A shadow host renders its shadow tree, not its own children: a node appended to the host is never
     // drawn. Plugins that keep their dialogs in a fixed full-screen shadow host (e.g. SevenDaysCal) hit this.
@@ -607,7 +620,7 @@ function ensurePill() {
  */
 function anchorEl() {
     const a = target?.anchor;
-    return a?.isConnected && defaultVisible(a) ? a : target?.el;
+    return a?.isConnected && defaultVisible(a) && phoneFieldExposed(a) ? a : target?.el;
 }
 
 function updatePill() {
@@ -616,8 +629,9 @@ function updatePill() {
         pill?.remove();
         return;
     }
-    const rect = anchorEl().getBoundingClientRect();
-    if (rect.bottom < 0 || rect.top > innerHeight || rect.width < 40) {
+    const anchor = anchorEl();
+    const rect = phoneRect(anchor);
+    if (rect.bottom < 0 || rect.top > innerHeight || rect.width < 40 || !phoneFieldExposed(anchor)) {
         // Hide in place rather than remove: while a plugin popup animates in, the field is briefly
         // tiny or off screen, and removing + re-adding replayed the entry animation (visible flashing).
         if (pill) pill.style.visibility = 'hidden';
@@ -634,12 +648,15 @@ function updatePill() {
     const html = `<svg class="avm-key-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="7.5" cy="7.5" r="4.5"></circle><path d="M11 11l9 9m-3-3 3-3m-6 0 3-3"></path></svg>${bound ? `<span>${esc(bound.name)}</span>` : ''}`;
     if (node.innerHTML !== html) node.innerHTML = html;
     mount(node);
+    const phone = phoneFrame(anchor);
+    const eye = phone && anchor.closest('.key-box')?.querySelector('.key-eye');
+    const right = eye ? Math.min(rect.right, phoneRect(eye).left) : rect.right;
+    node.style.maxWidth = phone ? Math.min(160, Math.max(26, right - rect.left - 12)) + 'px' : '';
     const w = node.offsetWidth;
     const h = node.offsetHeight;
-    const inside = rect.width >= w + 120;
-    const left = inside ? rect.right - w - 6 : rect.right + 6;
+    const inside = phone || rect.width >= w + 120;
+    const left = inside ? Math.max(rect.left, right - w - 6) : rect.right + 6;
     // Center on the field; for a tall textarea, on its first line instead of the middle.
-    const anchor = anchorEl();
     const band = anchor.tagName === 'TEXTAREA' ? Math.min(rect.height, 44) : rect.height;
     const top = rect.top + (band - h) / 2;
     placeFixed(node, left, top);
@@ -818,24 +835,27 @@ function updatePopLayout() {
 function placePop() {
     const t = currentTarget();
     if (!t) return closePop(false);
+    const phone = phoneFrame(t.el);
+    const view = phone ? phone.getBoundingClientRect() : new DOMRect(0, 0, innerWidth, innerHeight);
     if (updatePopLayout()) {
         // ST's mobile body is fixed; its transformed HTML can have zero height.
         // Convert that containing block's bottom to the viewport bottom, while
         // leaving CSS in charge of content height, keyboard inset and animation.
         const bounds = fixedOrigin(pop.parentNode);
-        pop.style.setProperty('--avm-sheet-left', `${-bounds.left}px`);
-        pop.style.setProperty('--avm-sheet-bottom', `${bounds.bottom - innerHeight}px`);
+        pop.style.setProperty('--avm-sheet-left', `${view.left - bounds.left}px`);
+        pop.style.setProperty('--avm-sheet-bottom', `${bounds.bottom - view.bottom}px`);
+        if (phone) pop.style.setProperty('width', `${view.width}px`, 'important');
         // An inset:0 backdrop would collapse against that same zero-height root.
-        placeFixed(backdrop, 0, 0);
+        placeFixed(backdrop, view.left, view.top);
         return;
     }
-    const rect = anchorEl().getBoundingClientRect();
-    const width = Math.min(340, innerWidth - 16);
+    const rect = phoneRect(anchorEl());
+    const width = Math.min(340, view.width - 16);
     pop.style.width = `${width}px`;
-    const left = Math.max(8, Math.min(rect.left, innerWidth - width - 8));
+    const left = Math.max(view.left + 8, Math.min(rect.left, view.right - width - 8));
     const h = pop.offsetHeight;
-    const below = innerHeight - rect.bottom - 8 >= h || rect.top < innerHeight / 2;
-    const top = below ? Math.min(rect.bottom + 6, innerHeight - h - 8) : Math.max(8, rect.top - h - 6);
+    const below = view.bottom - rect.bottom - 8 >= h || rect.top < view.top + view.height / 2;
+    const top = below ? Math.min(rect.bottom + 6, view.bottom - h - 8) : Math.max(view.top + 8, rect.top - h - 6);
     placeFixed(pop, left, top);
 }
 
@@ -951,12 +971,13 @@ function onFocusIn(e) {
     if (!firstTime(e)) return;
     // Inside a shadow root e.target is only the host; the real input is first in the composed path.
     const el = eventTarget(e);
-    if (!(el instanceof Element) || el.closest('.avm-root')) return;
+    if (el?.nodeType !== 1 || el.closest('.avm-root')) return;
     watchShadowRoot(el);
     const kind = classifyElement(el);
     if (!kind) {
         hidePill();
         closePop(false);
+        if (phoneFrame(el)) { target = null; emit(); }
         return;
     }
     if (target?.el !== el) closePop(false);
@@ -965,6 +986,9 @@ function onFocusIn(e) {
     rememberField(el);
     showPill();
     emit();
+    // The phone renders an empty key box with a masked hint for an existing key.
+    // Focusing that box is not a request to replace its saved credential.
+    if (/已保存/.test(phoneFields(el)?.key?.placeholder || '')) return;
     // A script that restored a saved key into this field: record where it is used.
     try {
         autoBind(el, kind);
@@ -1025,7 +1049,7 @@ function autoBind(el, kind) {
 function onChange(e) {
     if (!firstTime(e) || filling) return;
     const el = eventTarget(e);
-    if (!(el instanceof Element) || el.closest('.avm-root')) return;
+    if (el?.nodeType !== 1 || el.closest('.avm-root')) return;
     const kind = classifyElement(el);
     if (!kind) return;
     if (autoBind(el, kind) || !captureEnabled()) return;
@@ -1078,6 +1102,20 @@ export function initFill(opts = {}) {
     // Phones: the on-screen keyboard moves the visual viewport without a window resize.
     window.visualViewport?.addEventListener('resize', schedule);
     window.visualViewport?.addEventListener('scroll', schedule);
+    const clearPhone = doc => {
+        if (target?.el.ownerDocument !== doc) return;
+        clearTimeout(rescueTimer);
+        closePop(false);
+        hidePill();
+        target = null;
+        emit();
+    };
+    watchPhone({ focusin: onFocusIn, focusout: onFocusOut, change: onChange, pointerdown: onPointerDown,
+        keydown: onKeyDown, scroll: schedule }, doc => {
+        if (target?.el.ownerDocument !== doc) return;
+        if (!currentTarget()) clearPhone(doc);
+        else if (pillShown || pop?.isConnected) schedule();
+    }, clearPhone);
     store.onChange(() => {
         if (pillShown) updatePill();
         if (pop?.isConnected) renderPopList();

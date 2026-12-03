@@ -1,6 +1,7 @@
 // Field detection: decides whether an input is an API URL or an API key field,
 // finds its partner field, and produces a stable fingerprint for bindings.
 
+import { phoneFrame, phoneFields } from './iphonie.js';
 export const KIND = Object.freeze({ KEY: 'key', URL: 'url' });
 
 const SKIP_TYPES = new Set([
@@ -97,6 +98,9 @@ export function eventTarget(e) {
 export function deepActiveElement(doc = document) {
     let a = doc.activeElement;
     while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+    if (a?.tagName === 'IFRAME' && a.contentDocument && phoneFrame(a.contentDocument.activeElement) === a) {
+        return deepActiveElement(a.contentDocument);
+    }
     return a;
 }
 
@@ -154,6 +158,7 @@ export function describeElement(el) {
 }
 
 export function classifyElement(el) {
+    if (phoneFrame(el)) return phoneFields(el)?.kind || null;
     if (!isFieldElement(el)) return null;
     if (el.closest('.avm-root') || el.id === 'send_textarea') return null;
     return classifyDescriptor(describeElement(el));
@@ -185,6 +190,7 @@ export function isModelElement(el) {
 
 /** Nearest model field in the same block as `el`, so filling a profile can set its model too. */
 export function findModelField(el, opts) {
+    if (phoneFrame(el)) return phoneFields(el)?.model || null;
     return findNearby(el, isModelElement, opts);
 }
 
@@ -194,6 +200,7 @@ export function findModelField(el, opts) {
  * never crossing an extension drawer / form / popup boundary.
  */
 export function findPartner(el, wantKind, opts) {
+    if (phoneFrame(el)) return phoneFields(el)?.[wantKind] || null;
     return findNearby(el, c => classifyElement(c) === wantKind, opts);
 }
 
@@ -234,6 +241,7 @@ function hostName(host) {
  * They now get a "v3" key from their label and their position among look-alikes in the same container.
  */
 export function fingerprint(el) {
+    if (phoneFrame(el)) return phoneFields(el)?.fingerprint || null;
     // Fields inside a shadow root are prefixed with their host, e.g. "#bbi-app-host>>shadow input[API 密钥]".
     const shadow = shadowRootOf(el);
     const hostId = shadow && (fingerprint(shadow.host) || hostName(shadow.host));
@@ -264,6 +272,7 @@ export function fingerprint(el) {
 
 /** Name of the extension / popup that owns the field, e.g. the drawer header text. */
 export function scopeTitle(el) {
+    if (phoneFrame(el)) return phoneFields(el)?.title || 'ST-iPhonie';
     const drawer = closestComposed(el, '.inline-drawer');
     let t = clean(drawer?.querySelector(':scope > .inline-drawer-header, :scope > .inline-drawer-toggle')?.textContent);
     if (!t) {

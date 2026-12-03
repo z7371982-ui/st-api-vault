@@ -523,6 +523,87 @@ var store = {
   }
 };
 
+// src/iphonie.js
+var FRAME = '#sttts-panel > iframe[title="ST-iPhonie"]';
+var frames = /* @__PURE__ */ new WeakMap();
+var specs = /* @__PURE__ */ new Map([
+  ["llm", ["text-url", "key", "text-model"]],
+  ["embed", ["embed-url", "key", "embed-model"]],
+  ["gpt", ["gpt-url", "key", "gpt-model"]],
+  ["nai", ["relay", "key"]],
+  ["comfy", ["comfy-url"]],
+  ["lyria", ["song-lyriaUrl", "key"]]
+]);
+var independentUrls = { fish: "relay", eleven: "eleven-relay", custom: "custom-base" };
+var phoneFrame = (el) => frames.get(el?.ownerDocument);
+function openPhoneDocument() {
+  const frame2 = document.querySelector(FRAME);
+  const doc = frame2?.contentDocument;
+  return frame2?.parentElement.open && frames.get(doc) === frame2 ? doc : null;
+}
+function phoneFieldExposed(el) {
+  if (!phoneFrame(el)) return true;
+  const r = el.getBoundingClientRect();
+  return el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 22)) === el;
+}
+function phoneFields(el) {
+  if (!phoneFrame(el) || !el.matches?.("input[data-field],textarea[data-field]") || el.disabled || el.readOnly) return null;
+  const scope = el.closest('.view[data-app="engines"][data-engine], .chat-record-settings');
+  if (!scope) return null;
+  const engine = scope.dataset.engine;
+  const name = el.dataset.field;
+  const names = !engine ? ["endpoint", "key", "model"] : specs.get(engine) || (name === independentUrls[engine] ? [name] : [null, "key"]);
+  const [url, key, model] = names.map((n) => n && scope.querySelector('[data-field="' + n + '"]'));
+  const kind = el === url ? "url" : el === key ? "key" : null;
+  if (!kind) return null;
+  const id = engine === "llm" ? scope.querySelector('[data-action="text-preset"][aria-pressed="true"]')?.dataset.id : ["embed", "comfy", "lyria"].includes(engine) ? engine : "";
+  return {
+    kind,
+    url,
+    key,
+    model,
+    title: "ST-iPhonie · " + (scope.querySelector("h1")?.textContent || "转写服务"),
+    fingerprint: id ? "iphonie:" + JSON.stringify([engine, id, name]) : null
+  };
+}
+function phoneRect(el) {
+  const r = el.getBoundingClientRect();
+  const frame2 = phoneFrame(el);
+  if (!frame2) return r;
+  const f = frame2.getBoundingClientRect();
+  const sx = f.width / frame2.offsetWidth, sy = f.height / frame2.offsetHeight;
+  return new DOMRect(f.left + (frame2.clientLeft + r.left) * sx, f.top + (frame2.clientTop + r.top) * sy, r.width * sx, r.height * sy);
+}
+function watchPhone(events, changed, closed) {
+  function attach(frame2) {
+    if (!frame2?.matches?.(FRAME)) return;
+    const doc = frame2.contentDocument;
+    const src = new URL(frame2.src);
+    if (!doc?.body || frames.has(doc) || src.origin !== location.origin || doc.URL !== src.href || !/\/scripts\/extensions\/third-party\/[^/]+\/ui\/index\.html$/i.test(src.pathname)) return;
+    frames.set(doc, frame2);
+    const panel = frame2.parentElement;
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    for (const [type, fn] of Object.entries(events)) doc.addEventListener(type, fn, options);
+    const redraw = () => changed(doc);
+    const close = () => closed(doc);
+    const observer = new MutationObserver(redraw);
+    observer.observe(doc.body, { subtree: true, childList: true });
+    observer.observe(panel, { attributes: true, attributeFilter: ["class", "open", "style"] });
+    doc.defaultView.addEventListener("resize", redraw, options);
+    panel.addEventListener("close", close, options);
+    doc.defaultView.addEventListener("pagehide", () => {
+      controller.abort();
+      observer.disconnect();
+      frames.delete(doc);
+      close();
+    }, { once: true });
+    if (panel.open && phoneFields(doc.activeElement)) events.focusin({ target: doc.activeElement });
+  }
+  document.addEventListener("load", (e) => attach(e.target), true);
+  attach(document.querySelector(FRAME));
+}
+
 // src/detect.js
 var KIND = Object.freeze({ KEY: "key", URL: "url" });
 var SKIP_TYPES = /* @__PURE__ */ new Set([
@@ -604,6 +685,9 @@ function eventTarget(e) {
 function deepActiveElement(doc = document) {
   let a = doc.activeElement;
   while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+  if (a?.tagName === "IFRAME" && a.contentDocument && phoneFrame(a.contentDocument.activeElement) === a) {
+    return deepActiveElement(a.contentDocument);
+  }
   return a;
 }
 function shadowRootOf(el) {
@@ -650,6 +734,7 @@ function describeElement(el) {
   };
 }
 function classifyElement(el) {
+  if (phoneFrame(el)) return phoneFields(el)?.kind || null;
   if (!isFieldElement(el)) return null;
   if (el.closest(".avm-root") || el.id === "send_textarea") return null;
   return classifyDescriptor(describeElement(el));
@@ -674,9 +759,11 @@ function isModelElement(el) {
   return isModelDescriptor(describeElement(el));
 }
 function findModelField(el, opts) {
+  if (phoneFrame(el)) return phoneFields(el)?.model || null;
   return findNearby(el, isModelElement, opts);
 }
 function findPartner(el, wantKind, opts) {
+  if (phoneFrame(el)) return phoneFields(el)?.[wantKind] || null;
   return findNearby(el, (c) => classifyElement(c) === wantKind, opts);
 }
 var up = (n) => n.parentElement || (isShadowRoot(n.parentNode) ? n.parentNode : null) || (isShadowRoot(n) ? n.host : null);
@@ -703,6 +790,7 @@ function hostName(host) {
   return `<${host.tagName.toLowerCase()}${cls ? `.${cls}` : ""}>`;
 }
 function fingerprint(el) {
+  if (phoneFrame(el)) return phoneFields(el)?.fingerprint || null;
   const shadow = shadowRootOf(el);
   const hostId = shadow && (fingerprint(shadow.host) || hostName(shadow.host));
   const prefix = shadow ? `${hostId}>>` : "";
@@ -729,6 +817,7 @@ function fingerprint(el) {
   return `v3:${prefix}${where} ${tag2}[${looseSig}]${same.length > 1 && idx >= 0 ? `:${idx}` : ""}`;
 }
 function scopeTitle(el) {
+  if (phoneFrame(el)) return phoneFields(el)?.title || "ST-iPhonie";
   const drawer = closestComposed(el, ".inline-drawer");
   let t = clean(drawer?.querySelector(":scope > .inline-drawer-header, :scope > .inline-drawer-toggle")?.textContent);
   if (!t) {
@@ -2741,6 +2830,8 @@ function emit() {
 }
 function currentTarget() {
   if (!target?.el.isConnected || !defaultVisible(target.el)) return null;
+  const phone = phoneFrame(target.el);
+  if (phone && (!phone.isConnected || !phone.parentElement?.open || phone.contentDocument !== target.el.ownerDocument)) return null;
   const { el, kind } = target;
   return { el, kind, scope: scopeTitle(el), label: fieldLabel(el), binding: fieldBinding(el) };
 }
@@ -2802,6 +2893,10 @@ function rememberField(el) {
   return fp;
 }
 function findField(fp, kind) {
+  if (fp.startsWith("iphonie:")) {
+    const fields = openPhoneDocument()?.querySelectorAll("input[data-field],textarea[data-field]") || [];
+    return Array.from(fields).find((el) => defaultVisible(el) && fingerprint(el) === fp) || null;
+  }
   const known = liveFields.get(fp);
   if (known?.isConnected) return known;
   for (const tree of [document, ...knownRoots]) {
@@ -2915,7 +3010,10 @@ async function fillProfile(profile, el = target?.el, { quiet = false, keepFilled
       return false;
     }
   }
+  const phone = phoneFrame(el);
+  const destination = target;
   const key = await resolveKey(profile);
+  if (phone && (!phone.parentElement?.open || phone.contentDocument !== el.ownerDocument || !el.isConnected || target !== destination || el.closest("[hidden],[inert]"))) return false;
   const p = store.get(profile.id) || profile;
   const values = { [KIND.URL]: p.url, [KIND.KEY]: key };
   if (!values[kind]) {
@@ -2931,7 +3029,8 @@ async function fillProfile(profile, el = target?.el, { quiet = false, keepFilled
   const currentUrl = urlField?.value.trim() || "";
   const currentKey = keyField?.value.trim() || "";
   const conflict = keepFilled && (currentUrl && !sameUrl(currentUrl, p.url) || currentKey && currentKey !== key) || keyField && key && urlField && !p.url || urlField && p.url && keyField && currentKey && !key && !sameUrl(currentUrl, p.url);
-  if (conflict) {
+  const masked = phone && keyField && /已保存/.test(keyField.placeholder);
+  if (conflict || masked && (quiet || !key && urlField && !sameUrl(currentUrl, p.url))) {
     if (!quiet) toastr.warning("当前地址和密钥无法与该配置配对，请补全配置或先核对输入框", TITLE);
     return false;
   }
@@ -2941,13 +3040,12 @@ async function fillProfile(profile, el = target?.el, { quiet = false, keepFilled
   const fillModel = modelEl && (!keepFilled || !modelEl.value.trim()) && modelEl.value.trim() !== p.model;
   filling = true;
   try {
-    for (const [f, k] of todo) {
-      setFieldValue(f, values[k]);
+    const writes = todo.map(([f, k]) => [f, values[k]]);
+    if (fillModel) writes.push([modelEl, p.model]);
+    if (phone) writes.sort(([a], [b]) => Number(a === keyField) - Number(b === keyField));
+    for (const [f, value] of writes) {
+      setFieldValue(f, value);
       flash(f);
-    }
-    if (fillModel) {
-      setFieldValue(modelEl, p.model);
-      flash(modelEl);
     }
   } finally {
     filling = false;
@@ -3001,6 +3099,7 @@ function containsFixed(n) {
   return cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none" || cs.backdropFilter && cs.backdropFilter !== "none" || cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none" || /transform|filter|perspective/.test(cs.willChange) || /paint|layout|strict|content/.test(cs.contain);
 }
 function hostFor(el) {
+  if (phoneFrame(el)) return phoneFrame(el).parentElement;
   const host = closestComposed(el, "dialog[open]") || floatingWindowOf(el) || document.body;
   return host.shadowRoot || host;
 }
@@ -3124,7 +3223,7 @@ function ensurePill() {
 }
 function anchorEl() {
   const a = target?.anchor;
-  return a?.isConnected && defaultVisible(a) ? a : target?.el;
+  return a?.isConnected && defaultVisible(a) && phoneFieldExposed(a) ? a : target?.el;
 }
 function updatePill() {
   const t = currentTarget();
@@ -3132,8 +3231,9 @@ function updatePill() {
     pill?.remove();
     return;
   }
-  const rect = anchorEl().getBoundingClientRect();
-  if (rect.bottom < 0 || rect.top > innerHeight || rect.width < 40) {
+  const anchor = anchorEl();
+  const rect = phoneRect(anchor);
+  if (rect.bottom < 0 || rect.top > innerHeight || rect.width < 40 || !phoneFieldExposed(anchor)) {
     if (pill) pill.style.visibility = "hidden";
     return;
   }
@@ -3146,11 +3246,14 @@ function updatePill() {
   const html = `<svg class="avm-key-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="7.5" cy="7.5" r="4.5"></circle><path d="M11 11l9 9m-3-3 3-3m-6 0 3-3"></path></svg>${bound ? `<span>${esc(bound.name)}</span>` : ""}`;
   if (node.innerHTML !== html) node.innerHTML = html;
   mount(node);
+  const phone = phoneFrame(anchor);
+  const eye = phone && anchor.closest(".key-box")?.querySelector(".key-eye");
+  const right = eye ? Math.min(rect.right, phoneRect(eye).left) : rect.right;
+  node.style.maxWidth = phone ? Math.min(160, Math.max(26, right - rect.left - 12)) + "px" : "";
   const w = node.offsetWidth;
   const h = node.offsetHeight;
-  const inside = rect.width >= w + 120;
-  const left = inside ? rect.right - w - 6 : rect.right + 6;
-  const anchor = anchorEl();
+  const inside = phone || rect.width >= w + 120;
+  const left = inside ? Math.max(rect.left, right - w - 6) : rect.right + 6;
   const band = anchor.tagName === "TEXTAREA" ? Math.min(rect.height, 44) : rect.height;
   const top = rect.top + (band - h) / 2;
   placeFixed(node, left, top);
@@ -3307,20 +3410,23 @@ function updatePopLayout() {
 function placePop() {
   const t = currentTarget();
   if (!t) return closePop(false);
+  const phone = phoneFrame(t.el);
+  const view2 = phone ? phone.getBoundingClientRect() : new DOMRect(0, 0, innerWidth, innerHeight);
   if (updatePopLayout()) {
     const bounds = fixedOrigin(pop.parentNode);
-    pop.style.setProperty("--avm-sheet-left", `${-bounds.left}px`);
-    pop.style.setProperty("--avm-sheet-bottom", `${bounds.bottom - innerHeight}px`);
-    placeFixed(backdrop, 0, 0);
+    pop.style.setProperty("--avm-sheet-left", `${view2.left - bounds.left}px`);
+    pop.style.setProperty("--avm-sheet-bottom", `${bounds.bottom - view2.bottom}px`);
+    if (phone) pop.style.setProperty("width", `${view2.width}px`, "important");
+    placeFixed(backdrop, view2.left, view2.top);
     return;
   }
-  const rect = anchorEl().getBoundingClientRect();
-  const width = Math.min(340, innerWidth - 16);
+  const rect = phoneRect(anchorEl());
+  const width = Math.min(340, view2.width - 16);
   pop.style.width = `${width}px`;
-  const left = Math.max(8, Math.min(rect.left, innerWidth - width - 8));
+  const left = Math.max(view2.left + 8, Math.min(rect.left, view2.right - width - 8));
   const h = pop.offsetHeight;
-  const below = innerHeight - rect.bottom - 8 >= h || rect.top < innerHeight / 2;
-  const top = below ? Math.min(rect.bottom + 6, innerHeight - h - 8) : Math.max(8, rect.top - h - 6);
+  const below = view2.bottom - rect.bottom - 8 >= h || rect.top < view2.top + view2.height / 2;
+  const top = below ? Math.min(rect.bottom + 6, view2.bottom - h - 8) : Math.max(view2.top + 8, rect.top - h - 6);
   placeFixed(pop, left, top);
 }
 function openPop() {
@@ -3415,12 +3521,16 @@ var firstTime = (e) => !seenEvents.has(e) && !!seenEvents.add(e);
 function onFocusIn(e) {
   if (!firstTime(e)) return;
   const el = eventTarget(e);
-  if (!(el instanceof Element) || el.closest(".avm-root")) return;
+  if (el?.nodeType !== 1 || el.closest(".avm-root")) return;
   watchShadowRoot(el);
   const kind = classifyElement(el);
   if (!kind) {
     hidePill();
     closePop(false);
+    if (phoneFrame(el)) {
+      target = null;
+      emit();
+    }
     return;
   }
   if (target?.el !== el) closePop(false);
@@ -3429,6 +3539,7 @@ function onFocusIn(e) {
   rememberField(el);
   showPill();
   emit();
+  if (/已保存/.test(phoneFields(el)?.key?.placeholder || "")) return;
   try {
     autoBind(el, kind);
   } catch (err) {
@@ -3472,7 +3583,7 @@ function autoBind(el, kind) {
 function onChange(e) {
   if (!firstTime(e) || filling) return;
   const el = eventTarget(e);
-  if (!(el instanceof Element) || el.closest(".avm-root")) return;
+  if (el?.nodeType !== 1 || el.closest(".avm-root")) return;
   const kind = classifyElement(el);
   if (!kind) return;
   if (autoBind(el, kind) || !captureEnabled()) return;
@@ -3518,6 +3629,26 @@ function initFill(opts = {}) {
   window.addEventListener("resize", schedule);
   window.visualViewport?.addEventListener("resize", schedule);
   window.visualViewport?.addEventListener("scroll", schedule);
+  const clearPhone = (doc) => {
+    if (target?.el.ownerDocument !== doc) return;
+    clearTimeout(rescueTimer);
+    closePop(false);
+    hidePill();
+    target = null;
+    emit();
+  };
+  watchPhone({
+    focusin: onFocusIn,
+    focusout: onFocusOut,
+    change: onChange,
+    pointerdown: onPointerDown,
+    keydown: onKeyDown,
+    scroll: schedule
+  }, (doc) => {
+    if (target?.el.ownerDocument !== doc) return;
+    if (!currentTarget()) clearPhone(doc);
+    else if (pillShown || pop?.isConnected) schedule();
+  }, clearPhone);
   store.onChange(() => {
     if (pillShown) updatePill();
     if (pop?.isConnected) renderPopList();
