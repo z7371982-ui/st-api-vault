@@ -1,6 +1,7 @@
 // The manager panel: a side dock that lists profiles, edits them, imports from SillyTavern
 // and always shows which field a click on "填入" would go to.
 import { store } from './store.js';
+import { makeBackup, readBackup, restoreBackup, MAX_BACKUP_BYTES } from './backup.js';
 import { st } from './st.js';
 import { presetProtection } from './preset.js';
 import { collectCandidates, importItems, syncToST, resolveKey, pushProfile, reconcile, isActiveInST, linkExtensionsFor } from './sync.js';
@@ -37,6 +38,9 @@ let listPage = 0;
 let reviewCopies = false;
 let tag = '';
 let importState = null; // { loading, canView, items, picked:Set }
+let backupBusy = false;
+let backupMessage = '';
+let backupSkipped = [];
 // Editor-only state for the connection test, kept outside the form so re-renders do not lose it.
 let probeState = null; // { busy, ok, text, models:string[] }
 let editorEpoch = 0;
@@ -447,6 +451,16 @@ function settingsView() {
         </div>
         <div class="avm-settings">
             <fieldset class="avm-theme-settings">
+                <legend>备份与恢复</legend>
+                <div class="avm-backup-actions">
+                    <button type="button" class="avm-btn" data-act="export-backup" ${backupBusy || !store.profiles.length ? 'disabled' : ''}><i class="fa-solid fa-download"></i>导出备份</button>
+                    <button type="button" class="avm-btn" data-act="restore-backup" ${backupBusy ? 'disabled' : ''}><i class="fa-solid fa-file-arrow-up"></i>从文件恢复</button>
+                </div>
+                <small>备份文件含明文密钥，请私下保管。恢复时合并到当前列表，跳过相同配置。</small>
+                <div role="status">${backupMessage ? `<small>${esc(backupMessage)}</small>` : ''}</div>
+                ${backupSkipped.length ? `<details><summary>查看未备份的 ${backupSkipped.length} 项</summary><ul>${backupSkipped.map(n => `<li>${esc(n)}</li>`).join('')}</ul></details>` : ''}
+            </fieldset>
+            <fieldset class="avm-theme-settings">
                 <legend>外观主题</legend>
                 <div class="avm-theme-choices">
                     ${THEMES.map(([value, label, icon]) => `<label class="avm-theme-choice">
@@ -539,6 +553,59 @@ export function render({ force = false } = {}) {
 }
 
 // ---------- actions ----------
+
+async function handleBackup(file) {
+    if (backupBusy) return;
+    backupBusy = true;
+    backupSkipped = [];
+    backupMessage = file ? '正在读取备份…' : '正在整理配置…';
+    render();
+    try {
+        if (file) {
+            if (file.size > MAX_BACKUP_BYTES) throw new Error('备份文件超过 32 MB。');
+            let content;
+            try { content = await file.text(); }
+            catch { throw new Error('无法读取这个文件，请重新选择。'); }
+            const rows = readBackup(content);
+            if (!await confirmDialog('从文件恢复', `将向管理器合并 ${rows.length} 项配置，已有配置会保留。继续恢复？`)) {
+                backupMessage = '已取消恢复。';
+                return;
+            }
+            const { added, duplicates } = restoreBackup(rows, store);
+            backupMessage = `已恢复 ${added} 项，跳过 ${duplicates} 项重复配置。`;
+        } else {
+            const { backup, skipped } = await makeBackup(store.profiles, st);
+            backupSkipped = skipped;
+            const count = backup.profiles.length;
+            if (!count) {
+                backupMessage = '没有可导出的配置。请检查下列配置是否有地址或可读取的密钥原文。';
+                return;
+            }
+            const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+            if (blob.size > MAX_BACKUP_BYTES) throw new Error('备份超过 32 MB，无法生成可恢复的文件。');
+            const partial = skipped.length ? `有 ${skipped.length} 项缺少地址或读不到密钥，无法备份。` : '';
+            if (!await confirmDialog('导出备份', `${partial}文件将包含 ${count} 项配置，拿到文件的人可以直接读取其中的密钥。继续下载？`)) {
+                backupMessage = '已取消导出。';
+                return;
+            }
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = `st-api-vault-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+            document.body.append(link);
+            try { link.click(); }
+            finally {
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+            }
+            backupMessage = `已发起下载，共 ${count} 项。${partial}`;
+        }
+    } catch (err) {
+        backupMessage = err.message || '操作失败，请重试。';
+    } finally {
+        backupBusy = false;
+        if (view === 'settings') render();
+    }
+}
 
 function go(next, id = null) {
     closeModelMenu();
@@ -1053,6 +1120,8 @@ async function onClick(e) {
     const form = root.querySelector('[data-role="editor"]');
 
     switch (el.dataset.act) {
+        case 'export-backup': return handleBackup();
+        case 'restore-backup': return root.querySelector('[data-role="backup-file"]').click();
         case 'prev-page':
         case 'next-page': {
             const step = el.dataset.act === 'next-page' ? 1 : -1;
@@ -1368,6 +1437,12 @@ function onInput(e) {
 
 function onChange(e) {
     const t = e.target;
+    if (t.dataset.role === 'backup-file') {
+        const file = t.files?.[0];
+        t.value = '';
+        if (file) void handleBackup(file);
+        return;
+    }
     if (t.dataset.role === 'theme' && t.checked) {
         const focused = document.activeElement === t;
         store.setOption('theme', normalizeTheme(t.value));
@@ -1589,6 +1664,7 @@ export function initPanel(context) {
                 <button type="button" class="avm-icon-btn" data-act="close" title="关闭" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
             </nav>
         </header>
+        <input type="file" accept=".json,application/json" data-role="backup-file" hidden>
         <div class="avm-body"></div>`;
     document.body.append(root);
 

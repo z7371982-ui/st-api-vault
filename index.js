@@ -3655,6 +3655,87 @@ function initFill(opts = {}) {
   });
 }
 
+// src/backup.js
+var FORMAT = "st-api-vault";
+var MAX_BACKUP_BYTES = 32 * 1024 * 1024;
+var textFields = ["name", "url", "key", "model", "note", "syncTarget"];
+var listFields = ["tags", "favModels"];
+function portable(p) {
+  return {
+    name: p.name,
+    url: p.url,
+    key: p.key,
+    model: p.model,
+    note: p.note,
+    syncTarget: p.syncTarget || (!p.key || !p.url) && p.stRef?.key || "",
+    tags: [...p.tags],
+    favModels: [...p.favModels]
+  };
+}
+async function makeBackup(profiles, secrets) {
+  const rows = profiles.map((p) => ({
+    data: portable(p),
+    ref: p.stRef && { ...p.stRef },
+    missing: p.stMissing,
+    hint: p.keyHint
+  }));
+  const entries = [], skipped = [];
+  let canRead;
+  for (const { data, ref, missing, hint } of rows) {
+    if (!data.key && (ref || hint)) {
+      if (ref?.id && !missing) {
+        canRead ?? (canRead = await secrets.canView());
+        if (canRead) {
+          try {
+            const value = await secrets.find(ref.key, ref.id);
+            if (typeof value === "string" && !value.includes("*")) data.key = value;
+          } catch {
+          }
+        }
+      }
+      if (!data.key) {
+        skipped.push(data.name);
+        continue;
+      }
+    }
+    if (data.key || data.url) entries.push(data);
+    else skipped.push(data.name);
+  }
+  return { backup: { format: FORMAT, version: 1, profiles: entries }, skipped };
+}
+function readBackup(text) {
+  let data;
+  try {
+    data = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error("文件内容损坏或不是 JSON。");
+  }
+  if (data?.format !== FORMAT) throw new Error("请选择通用钥匙 API 管理器导出的备份。");
+  if (data.version !== 1) throw new Error("当前管理器不支持这个备份版本。");
+  if (!Array.isArray(data.profiles) || !data.profiles.length) throw new Error("备份里没有配置。");
+  return data.profiles.map((row, i) => {
+    if (!row || !textFields.every((k) => typeof row[k] === "string") || !listFields.every((k) => Array.isArray(row[k]) && row[k].every((v) => typeof v === "string")) || !(row.url.trim() || row.key.trim())) {
+      throw new Error(`第 ${i + 1} 项配置不完整，已取消恢复。`);
+    }
+    return portable(createProfile(Object.fromEntries([...textFields, ...listFields].map((k) => [k, row[k]]))));
+  });
+}
+function restoreBackup(rows, store2) {
+  const known = new Set(store2.profiles.map((p) => JSON.stringify(portable(p))));
+  const additions = [];
+  for (const row of rows) {
+    const signature = JSON.stringify(row);
+    if (known.has(signature)) continue;
+    known.add(signature);
+    additions.push(createProfile(row));
+  }
+  if (additions.length) {
+    store2.settings.profiles = store2.profiles.concat(additions);
+    store2.save();
+  }
+  return { added: additions.length, duplicates: rows.length - additions.length };
+}
+
 // src/preset.js
 var ctx6 = null;
 var cleanup = () => {
@@ -4003,6 +4084,9 @@ var listPage = 0;
 var reviewCopies = false;
 var tag = "";
 var importState = null;
+var backupBusy = false;
+var backupMessage = "";
+var backupSkipped = [];
 var probeState = null;
 var editorEpoch = 0;
 var queryComposing = false;
@@ -4370,6 +4454,16 @@ function settingsView() {
         </div>
         <div class="avm-settings">
             <fieldset class="avm-theme-settings">
+                <legend>备份与恢复</legend>
+                <div class="avm-backup-actions">
+                    <button type="button" class="avm-btn" data-act="export-backup" ${backupBusy || !store.profiles.length ? "disabled" : ""}><i class="fa-solid fa-download"></i>导出备份</button>
+                    <button type="button" class="avm-btn" data-act="restore-backup" ${backupBusy ? "disabled" : ""}><i class="fa-solid fa-file-arrow-up"></i>从文件恢复</button>
+                </div>
+                <small>备份文件含明文密钥，请私下保管。恢复时合并到当前列表，跳过相同配置。</small>
+                <div role="status">${backupMessage ? `<small>${esc(backupMessage)}</small>` : ""}</div>
+                ${backupSkipped.length ? `<details><summary>查看未备份的 ${backupSkipped.length} 项</summary><ul>${backupSkipped.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
+            </fieldset>
+            <fieldset class="avm-theme-settings">
                 <legend>外观主题</legend>
                 <div class="avm-theme-choices">
                     ${THEMES.map(([value, label, icon]) => `<label class="avm-theme-choice">
@@ -4445,6 +4539,62 @@ function render2({ force = false } = {}) {
     const q = body.querySelector('[data-role="query"]');
     q?.focus({ preventScroll: true });
     q?.setSelectionRange(caret, caret);
+  }
+}
+async function handleBackup(file) {
+  if (backupBusy) return;
+  backupBusy = true;
+  backupSkipped = [];
+  backupMessage = file ? "正在读取备份…" : "正在整理配置…";
+  render2();
+  try {
+    if (file) {
+      if (file.size > MAX_BACKUP_BYTES) throw new Error("备份文件超过 32 MB。");
+      let content;
+      try {
+        content = await file.text();
+      } catch {
+        throw new Error("无法读取这个文件，请重新选择。");
+      }
+      const rows = readBackup(content);
+      if (!await confirmDialog("从文件恢复", `将向管理器合并 ${rows.length} 项配置，已有配置会保留。继续恢复？`)) {
+        backupMessage = "已取消恢复。";
+        return;
+      }
+      const { added, duplicates } = restoreBackup(rows, store);
+      backupMessage = `已恢复 ${added} 项，跳过 ${duplicates} 项重复配置。`;
+    } else {
+      const { backup, skipped } = await makeBackup(store.profiles, st);
+      backupSkipped = skipped;
+      const count = backup.profiles.length;
+      if (!count) {
+        backupMessage = "没有可导出的配置。请检查下列配置是否有地址或可读取的密钥原文。";
+        return;
+      }
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+      if (blob.size > MAX_BACKUP_BYTES) throw new Error("备份超过 32 MB，无法生成可恢复的文件。");
+      const partial = skipped.length ? `有 ${skipped.length} 项缺少地址或读不到密钥，无法备份。` : "";
+      if (!await confirmDialog("导出备份", `${partial}文件将包含 ${count} 项配置，拿到文件的人可以直接读取其中的密钥。继续下载？`)) {
+        backupMessage = "已取消导出。";
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `st-api-vault-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}.json`;
+      document.body.append(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 6e4);
+      }
+      backupMessage = `已发起下载，共 ${count} 项。${partial}`;
+    }
+  } catch (err) {
+    backupMessage = err.message || "操作失败，请重试。";
+  } finally {
+    backupBusy = false;
+    if (view === "settings") render2();
   }
 }
 function go(next2, id = null) {
@@ -4882,6 +5032,10 @@ async function onClick(e) {
   const p = id && store.get(id);
   const form = root.querySelector('[data-role="editor"]');
   switch (el.dataset.act) {
+    case "export-backup":
+      return handleBackup();
+    case "restore-backup":
+      return root.querySelector('[data-role="backup-file"]').click();
     case "prev-page":
     case "next-page": {
       const step = el.dataset.act === "next-page" ? 1 : -1;
@@ -5200,6 +5354,12 @@ function onInput(e) {
 }
 function onChange2(e) {
   const t = e.target;
+  if (t.dataset.role === "backup-file") {
+    const file = t.files?.[0];
+    t.value = "";
+    if (file) void handleBackup(file);
+    return;
+  }
   if (t.dataset.role === "theme" && t.checked) {
     const focused = document.activeElement === t;
     store.setOption("theme", normalizeTheme(t.value));
@@ -5399,6 +5559,7 @@ function initPanel(context) {
                 <button type="button" class="avm-icon-btn" data-act="close" title="关闭" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
             </nav>
         </header>
+        <input type="file" accept=".json,application/json" data-role="backup-file" hidden>
         <div class="avm-body"></div>`;
   document.body.append(root);
   root.addEventListener("click", (e) => onClick(e).catch((err) => console.error("[API Vault]", err)));

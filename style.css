@@ -1455,6 +1455,12 @@ aside.avm-root.avm-panel.is-open {
     font-weight: 700;
 }
 
+.avm-backup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .avm-theme-choices {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
