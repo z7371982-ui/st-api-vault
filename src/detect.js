@@ -19,6 +19,15 @@ const URL_ZH = /地址|网址|域名|接口|端点|反代|代理|链接/;
 const KEY_SHAPE = /^(sk|ak|pk|rk|gsk|xai|cr)-[\w-]{6,}$|^AIza[\w-]{20,}$/;
 
 const FIELD_SELECTOR = 'input, textarea';
+// SillyTavern's own fields that look like credentials by name but are not API keys:
+// world info keywords (<textarea name="key">), logit bias text, the token counter,
+// and ST account passwords (change / reset password, create user).
+const ST_EXCLUDED = [
+    '#WorldInfo', '#world_popup', '.world_entry', '#entry_edit_template',
+    '.openai_logit_bias_form', '.logit_bias_form', '#token_counter_textarea',
+    '.currentPasswordBlock', '.newPasswordBlock', '.confirmPasswordBlock',
+    '#resetSettingsPassword', '.createUserPassword', '.createUserConfirmPassword',
+].join(', ');
 const BOUNDARY_SELECTOR = '.inline-drawer-content, form, dialog, .popup, [role="dialog"]';
 const RANDOMISH_ID = /\d{4,}|[0-9a-f]{8,}|^[a-z0-9]{16,}$/i;
 
@@ -160,7 +169,7 @@ export function describeElement(el) {
 export function classifyElement(el) {
     if (phoneFrame(el)) return phoneFields(el)?.kind || null;
     if (!isFieldElement(el)) return null;
-    if (el.closest('.avm-root') || el.id === 'send_textarea') return null;
+    if (el.closest('.avm-root') || el.id === 'send_textarea' || el.closest(ST_EXCLUDED)) return null;
     return classifyDescriptor(describeElement(el));
 }
 
