@@ -24,6 +24,7 @@ let retrySecretRead = false;
 // Runtime only: "<slot>:<id>" of secrets ST currently uses, and the selected proxy preset.
 const activeRefs = new Set();
 let activeProxy = '';
+let activeSnapshotRead = false;
 let proxyInUse = false;
 
 export function initSync(context) {
@@ -53,8 +54,18 @@ function selectSources({ state, presets, extensions }, include) {
 
 export function primeCapture() {
     const extensions = scanExtensionSettings(ctx.extensionSettings);
-    captureReady = Promise.all([st.initialState().catch(() => null), proxy.list().catch(() => null)])
-        .then(([state, list]) => {
+    captureReady = Promise.all([st.initialState().catch(() => null), proxy.list().catch(() => null), proxy.selectedName().catch(() => null)])
+        .then(([state, list, selected]) => {
+            // Seed the card indicators before the delayed background scan. Never overwrite a later scan.
+            if (!activeSnapshotRead) {
+                for (const [key, rows] of Object.entries(state || {})) {
+                    if (Array.isArray(rows)) for (const row of rows) {
+                        if (row.active) activeRefs.add(key + ':' + row.id);
+                    }
+                }
+                if (selected) activeProxy = selected;
+                store.notify();
+            }
             selectSources({ state, presets: { list }, extensions }, ref => { observed.add(ref); return false; });
             secretsPrimed = state !== null;
             proxiesPrimed = list !== null;
@@ -653,6 +664,7 @@ function extensionRefMatches(p, r) {
  */
 export async function reconcile({ state: snapshot, presets, extensions } = {}) {
     let changed = false;
+    activeSnapshotRead = true;
     let activeChanged = false;
     const previousProxy = activeProxy;
 

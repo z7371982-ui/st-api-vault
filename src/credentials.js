@@ -98,7 +98,7 @@ export function keyFields(v) {
                 <div class="avm-hint">${hint ? '酒馆只提供了掩码。请先读取或补填原文，再添加其他密钥。' : '一次选用一把。返回编辑页保存后，绑定的插件会跟着切换。'}</div>
                 <div class="avm-key-footer">
                     <button type="button" class="avm-btn" data-act="add-key"><i class="fa-solid fa-plus"></i> 添加密钥</button>
-                    <button type="button" class="avm-btn is-primary" data-act="done-keys"><i class="fa-solid fa-check"></i> 完成</button>
+                    <button type="button" class="avm-btn is-primary" data-act="done-keys"><i class="fa-solid fa-check"></i> 应用到表单</button>
                 </div>
             </section>
         </div>

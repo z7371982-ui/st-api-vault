@@ -31,6 +31,7 @@ export function defaultSettings() {
             notices: true,
             // Row of tag buttons under the search box, in the panel list and the fill picker.
             tagBar: false,
+            pinActive: false,
             // List order in the panel and the fill picker (see SORTS), and the ids in the user's own order.
             sort: 'recent',
             order: [],

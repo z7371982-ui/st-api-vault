@@ -602,6 +602,11 @@ dialog.avm-root.avm-panel-layer[open] {
     border-color: var(--avm-accent);
 }
 
+/* The rounded search wrapper already indicates focus. */
+.avm-root .avm-search input:focus-visible {
+    outline: none;
+}
+
 .avm-search input {
     flex: 1;
     min-width: 0;
@@ -2292,3 +2297,63 @@ dialog.avm-root.avm-panel-layer[open] {
 .avm-key-drawer [data-role=key-empty] { margin: auto; }
 .avm-key-layer { border-radius: 19px 19px 0 0; }
 @media (max-height: 530px) { .avm-key-drawer.is-long { height: 100%; } }
+
+/* Paint the list behind the keyboard so dismissing it reveals cards even
+   before visualViewport catches up. Keep the last action scrollable above it.
+   Editors and the sticky batch footer still use the keyboard-sized sheet. */
+@media (max-width: 768px) {
+    .avm-panel.avm-browse {
+        bottom: var(--avm-sheet-bottom, 0px);
+        height: calc(var(--avm-vh, 1vh) * 88);
+        --avm-panel-limit: calc(var(--avm-vh, 1vh) * 100 - 12px);
+    }
+    .avm-panel.avm-browse > .avm-body {
+        scroll-padding-bottom: var(--avm-kb, 0px);
+    }
+    .avm-panel.avm-browse > .avm-body::after {
+        content: "";
+        flex: 0 0 var(--avm-kb, 0px);
+        margin-top: -12px; /* cancel the body gap */
+    }
+}
+
+.avm-root .avm-quick-model { min-height: 40px; cursor: pointer; border: 1px solid var(--avm-line); }
+.avm-quick-model > span { text-align: right; font-weight: 600; }
+.avm-quick-model.is-live, .avm-quick-model.is-live > span { color: var(--avm-accent); }
+.avm-quick-note { font-size: .85em; color: var(--avm-muted); overflow-wrap: anywhere; }
+.avm-model-sheet [hidden] { display: none !important; }
+@media (max-width: 768px) {
+    .avm-choosing > .avm-model-sheet {
+        bottom: 0;
+        overflow-y: auto;
+        padding-bottom: calc(14px + env(safe-area-inset-bottom) + var(--avm-kb, 0px));
+    }
+}
+
+.avm-panel [hidden] { display: none !important; }
+.avm-panel [inert] { pointer-events: none; }
+.avm-panel .avm-card-fields .avm-field { cursor: default; padding: 0 2px 0 9px; }
+.avm-card-fields .avm-field .avm-icon-btn { width: 36px; height: 36px; }
+.avm-panel .avm-batch-foot { flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+.avm-panel .avm-batch-foot button { min-height: 34px; padding: 6px 9px; font-size: .84em; }
+.avm-undo { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 14px; background:var(--avm-surface); }
+.avm-undo span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.avm-undo .avm-btn { flex:none; color:var(--avm-accent); }
+.avm-panel .avm-saved { outline:2px solid var(--avm-accent); }
+.avm-panel .avm-search [data-act=clear-search] { width:30px; height:30px; font-size:20px; }
+.avm-panel .avm-model-list [data-model]:focus-visible { outline-offset:-2px; }
+.avm-panel .avm-model-list { min-height: 72px; }
+@media (max-width: 370px) {
+    .avm-panel .avm-logo { display:none; }
+    .avm-panel .avm-brand-name { font-size:14px; }
+    .avm-panel .avm-head-actions { gap: 0; }
+    .avm-panel .avm-head { gap: 4px; }
+}
+.avm-panel .avm-import-list [data-act="open-group"] {
+    width:100%; height:auto; min-width:0; white-space:normal; overflow-wrap:anywhere;
+    flex-direction:column; align-items:flex-start; gap:4px; padding:10px 12px;
+    text-align:left; line-height:1.4; font-size:.9em;
+}
+.avm-panel [data-act="open-group"] b { color:var(--avm-accent); }
+.avm-panel .avm-row-text small { color:var(--avm-muted); overflow-wrap:anywhere; }
+.avm-panel .avm-batch-foot { margin-top:auto; }

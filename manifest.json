@@ -1,12 +1,12 @@
 {
-    "display_name": "通用钥匙API管理器",
+    "display_name": "通用钥匙API管理器（手机模型切换版）",
     "loading_order": 100,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
     "author": "z7371982-ui",
-    "version": "0.2.20",
+    "version": "0.2.20-mobile.5",
     "homePage": "https://github.com/z7371982-ui/st-api-vault",
     "update_branch": "main"
 }

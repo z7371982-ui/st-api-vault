@@ -302,10 +302,15 @@ async function maybePrompt() {
 /** Pulls the repo through ST's own updater, then reloads so the new code runs. */
 export async function runUpdate() {
     try {
-        // An automatic public-file check has no authority to choose an install scope.
-        if (!git) {
-            git = await gitInfo();
-            gitLocal = state.local;
+        const before = await gitInfo();
+        const manifest = () => getJson(new URL('manifest.json', extensionRoot).href);
+        const oldVersion = (await manifest()).version;
+        git = before;
+        gitLocal = oldVersion;
+        if (!before.currentCommitHash) throw new Error('缺少本地提交记录，无法核对更新');
+        if (before.isUpToDate) {
+            toastr.info('当前分支没有新提交，未更改版本。若版本不符，请检查安装目录和分支。', TITLE);
+            return false;
         }
         const res = await fetch('/api/extensions/update', {
             method: 'POST',
@@ -313,7 +318,24 @@ export async function runUpdate() {
             body: JSON.stringify({ extensionName: FOLDER, global: git.global }),
         });
         if (!res.ok) throw new Error((await res.text()) || res.statusText);
-        toastr.success('更新完成，正在刷新页面…', TITLE, { timeOut: 1500 });
+        const result = await res.json().catch(() => null);
+        const after = await gitInfo().catch(() => null);
+        const version = await manifest().then(m => m.version).catch(() => null);
+        if (!after?.currentCommitHash || !version || after.global !== before.global ||
+            after.currentBranchName !== before.currentBranchName || after.remoteUrl !== before.remoteUrl ||
+            (result?.shortCommitHash && !after.currentCommitHash.startsWith(result.shortCommitHash))) {
+            toastr.warning('已请求更新，但无法核对安装结果，请手动检查。', TITLE);
+            return false;
+        }
+        git = after;
+        gitLocal = version;
+        if (after.currentCommitHash === before.currentCommitHash) {
+            toastr.warning('提交记录没有变化，当前版本未更新。请检查分支或安装位置。', TITLE);
+            return false;
+        }
+        const message = version === oldVersion ? '代码已更新，版本号仍为 ' + esc(version) :
+            '版本已变更：' + esc(oldVersion) + ' → ' + esc(version);
+        toastr.info(message + '，正在刷新页面…', TITLE, { timeOut: 1500 });
         setTimeout(() => location.reload(), 1200);
         return true;
     } catch (err) {

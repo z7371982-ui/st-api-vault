@@ -16,7 +16,7 @@ import { updateState, onUpdateState, checkForUpdates, runUpdate, showChangelog, 
 import {
     esc, maskKey, hostOf, colorFor, initials, searchProfiles, sortProfiles, SORTS, normalizeSort, moveInOrder, sourceNamesHtml,
     parseTags, parseCredentialText, findDuplicate, normalizeUrl, bindingStatus, extRefId,
-    tagList, tagBarHtml, splitFavorites, hostQueues, urlIdentity,
+    tagList, tagBarHtml, splitFavorites, hostQueues,
 } from './vault.js';
 
 const TITLE = '通用钥匙API管理器';
@@ -39,7 +39,6 @@ let editId = null;
 let query = '';
 const PAGE_SIZE = 40;
 let listPage = 0;
-let reviewCopies = false;
 let tag = '';
 let importState = null; // { loading, canView, items, picked:Set }
 let backupBusy = false;
@@ -130,19 +129,12 @@ function activeTag() {
 /** Profiles the list shows right now: search and tag filter applied. */
 function shownProfiles() {
     const t = activeTag();
-    let profiles = store.profiles;
-    if (reviewCopies) {
-        const groups = new Map();
-        for (const p of profiles) {
-            if (!p.key && !(p.stRef && p.keyHint)) continue;
-            const id = JSON.stringify([p.stRef?.key || '', urlIdentity(p.url), p.key ? 'raw' : 'mask', p.key || p.keyHint]);
-            if (!groups.has(id)) groups.set(id, []);
-            groups.get(id).push(p);
-        }
-        profiles = [...groups.values()].filter(g => g.length > 1).flat();
+    const found = searchProfiles(store.profiles, query);
+    const list = sortProfiles(found, store.options.sort, store.options.order);
+    if (store.options.pinActive && normalizeSort(store.options.sort) !== 'custom') {
+        const live = new Set(list.filter(p => isActiveInST(p)));
+        list.sort((a,b) => Number(live.has(b)) - Number(live.has(a)));
     }
-    const found = searchProfiles(profiles, query);
-    const list = reviewCopies ? found : sortProfiles(found, store.options.sort, store.options.order);
     return t ? list.filter(p => p.tags.includes(t)) : list;
 }
 
@@ -163,13 +155,6 @@ function pageControls(page, n) {
 
 // Filling happens at the field itself (the key button next to it), because a plugin's popup
 // usually covers this panel. The panel only explains how.
-function fillTip() {
-    return `<div class="avm-target is-idle">
-        <i class="fa-solid fa-key"></i>
-        <span>要填进插件：点插件里的地址或密钥框，框边会出现钥匙按钮，点它选配置就行</span>
-    </div>`;
-}
-
 const switching = new Set();
 function card(p, bindings) {
     const out = store.isOutOfSync(p);
@@ -197,10 +182,9 @@ function card(p, bindings) {
             <div class="avm-card-title">
                 <div class="avm-card-name">${esc(p.name)}</div>
                 ${sourceNamesHtml(p)}
-                <div class="avm-card-host">${esc(hostOf(p.url) || '未填地址')}${p.model ? ` · ${esc(p.model)}` : ''}</div>
-                ${reviewCopies ? `<small>记录 ID · ${esc(p.stRef?.id || p.id)}</small>` : ''}
+                <div class="avm-card-host">${esc(hostOf(p.url) || '未填地址')}${(selecting || (active && p.model !== st.currentModel())) && p.model ? ` · 预设 ${esc(p.model)}` : ''}</div>
             </div>
-            ${selecting ? '' : `${!reviewCopies && normalizeSort(store.options.sort) === 'custom' ? `<span class="avm-move">
+            ${selecting ? '' : `${normalizeSort(store.options.sort) === 'custom' ? `<span class="avm-move">
                 <button type="button" class="avm-icon-btn" data-act="move-up" title="上移" aria-label="上移 ${esc(p.name)}"><i class="fa-solid fa-chevron-up"></i></button>
                 <button type="button" class="avm-icon-btn" data-act="move-down" title="下移" aria-label="下移 ${esc(p.name)}"><i class="fa-solid fa-chevron-down"></i></button>
             </span>` : ''}
@@ -210,14 +194,14 @@ function card(p, bindings) {
                 : `<button type="button" class="avm-icon-btn is-danger" data-act="card-delete" title="删除" aria-label="删除 ${esc(p.name)}"><i class="fa-solid fa-trash"></i></button>`}`}
         </div>
         <div class="avm-card-fields">
-            <button type="button" class="avm-field" data-act="copy-url" ${p.url ? '' : 'disabled'} title="复制地址">
-                <i class="fa-solid fa-globe"></i><span>${esc(p.url || '—')}</span><i class="fa-regular fa-copy avm-field-copy"></i>
-            </button>
-            <button type="button" class="avm-field" data-act="copy-key" ${keyText ? '' : 'disabled'} title="复制密钥">
-                <i class="fa-solid fa-key"></i><span class="avm-mono">${esc(keyText || '—')}</span><i class="fa-regular fa-copy avm-field-copy"></i>
-            </button>
+            ${[['url', '地址', 'globe', p.url], ['key', '密钥', 'key', keyText]].map(([kind,label,icon,value]) => `
+                <div class="avm-field">
+                    <i class="fa-solid fa-${icon}"></i><span class="${kind === 'key' ? 'avm-mono' : ''}">${esc(value || '—')}</span>
+                    <button type="button" class="avm-icon-btn" data-act="copy-${kind}" ${value ? '' : 'disabled'} title="复制${label}" aria-label="复制${label}"><i class="fa-regular fa-copy"></i></button>
+                </div>`).join('')}
         </div>
         ${keyPicker(p, selecting || switching.has(p.id))}
+        ${selecting ? "" : cardModelButton(p, active)}
         ${badges || p.tags.length ? `<div class="avm-card-meta">${badges}${p.tags.map(x => `<span class="avm-tag">#${esc(x)}</span>`).join('')}</div>` : ''}
         <div class="avm-card-actions">
             <button type="button" class="avm-btn is-primary" data-act="sync" ${(p.key || (p.stRef && !p.stMissing) || (p.proxyRef && !p.proxyMissing)) && !active ? '' : 'disabled'} title="${active ? '酒馆已经在用这个配置' : '按此配置的「在酒馆里怎么用」设置启用'}">
@@ -257,7 +241,7 @@ function testSection(p) {
     </div>`;
 }
 
-function listView() {
+function listView(resultsOnly = false) {
     const list = shownProfiles();
     listPage = Math.min(listPage, lastPage(list.length));
     const page = list.slice(listPage * PAGE_SIZE, (listPage + 1) * PAGE_SIZE);
@@ -276,21 +260,21 @@ function listView() {
             </div>
         </div>`;
 
-    return `
-        ${store.profiles.length ? fillTip() : ''}
+    const header = resultsOnly ? '' : `
         <div class="avm-toolbar">
             <label class="avm-search">
                 <i class="fa-solid fa-magnifying-glass"></i>
-                <input type="text" data-role="query" value="${esc(query)}" placeholder="搜索名称、备注等" autocomplete="off" spellcheck="false" aria-label="搜索名称、备注、地址、模型或标签">
+                <input type="text" data-role="query" enterkeyhint="search" autocapitalize="off" value="${esc(query)}" placeholder="搜索名称、备注等" autocomplete="off" spellcheck="false" aria-label="搜索名称、备注、地址、模型或标签"><button type="button" data-act="clear-search" aria-label="清空搜索" class="avm-icon-btn" ${query ? '' : 'hidden'}>×</button>
             </label>
             <button type="button" class="avm-btn" data-act="import" title="扫描酒馆和其他插件里已保存的 API，自己选要导入哪些"><i class="fa-solid fa-magnifying-glass-plus"></i><span class="avm-hide-sm">扫描</span></button>
             <button type="button" class="avm-btn is-primary" data-act="new" title="新建配置"><i class="fa-solid fa-plus"></i><span class="avm-hide-sm">新建</span></button>
-        </div>
+        </div>`;
+    return `${header}
         ${store.profiles.length ? `<div class="avm-listbar">
             <span class="avm-list-count">${list.length === store.profiles.length ? `共 ${list.length} 个` : `${list.length} / ${store.profiles.length} 个`}</span>
             <label class="avm-chip-control" title="列表排序">
                 <i class="fa-solid fa-arrow-down-wide-short" aria-hidden="true"></i>
-                <select data-role="sort" aria-label="列表排序" ${reviewCopies ? 'disabled' : ''}>
+                <select data-role="sort" aria-label="列表排序">
                     ${SORTS.map(([v, label]) => `<option value="${v}" ${normalizeSort(store.options.sort) === v ? 'selected' : ''}>${label}</option>`).join('')}
                 </select>
             </label>
@@ -298,28 +282,24 @@ function listView() {
                 <i class="fa-solid fa-${selecting ? 'xmark' : 'list-check'}" aria-hidden="true"></i><span>${selecting ? '完成' : '批量删除'}</span>
             </button>
         </div>
-        ${!reviewCopies && normalizeSort(store.options.sort) === 'custom' && !selecting ? '<span class="avm-hint avm-listbar-hint">用卡片右上的 ↑ ↓ 调整顺序，钥匙按钮弹出的列表也按这个顺序</span>' : ''}
+        ${normalizeSort(store.options.sort) === 'custom' && !selecting ? '<span class="avm-hint avm-listbar-hint">用卡片右上的 ↑ ↓ 调整顺序，钥匙按钮弹出的列表也按这个顺序</span>' : ''}
         ${selecting ? '<span class="avm-hint avm-listbar-hint">点卡片勾选要删除的配置，底部确认删除</span>' : ''}` : ''}
         ${store.options.tagBar ? tagBarHtml(allTags(), activeTag(), store.profiles.length) : ''}
-        ${store.profiles.length > 1 || reviewCopies ? `<button class="avm-link-btn" data-act="review-copies">${reviewCopies ? '退出疑似重复预览' : '查看疑似重复配置'}</button>` : ''}
-        ${reviewCopies ? '<p class="avm-hint">相同来源和地址的重复候选已排在一起。可逐项核对模型、绑定和密钥记录后移除。</p>' : ''}
         <div class="avm-list">${page.length ? page.map(p => card(p, pageBindings.get(p.id))).join('') : empty}</div>
         ${pageControls(listPage, list.length)}
-        ${selecting && store.profiles.length ? batchFoot(list) : store.profiles.length && !reviewCopies ? `<div class="avm-list-foot">
-            <button type="button" class="avm-link-btn is-danger" data-act="clear-all"><i class="fa-solid fa-trash-can"></i>清空全部 ${store.profiles.length} 个配置</button>
-        </div>` : ''}`;
+        ${selecting && store.profiles.length ? batchFoot(list, page) : ''}`;
 }
 
-/** Bottom bar in batch mode. "全选" works on what the search / tag filter shows. */
-function batchFoot(list) {
-    for (const id of [...selected]) if (!store.get(id)) selected.delete(id);
-    const shownIds = list.map(p => p.id);
-    const allShown = shownIds.length > 0 && shownIds.every(id => selected.has(id));
+function batchFoot(list, page) {
+    for (const id of selected) if (!store.get(id)) selected.delete(id);
+    const hidden = selected.size - page.filter(p => selected.has(p.id)).length;
+    const toggle = (items, action, label) => `<button type="button" class="avm-btn" data-act="${action}" ${items.length ? '' : 'disabled'}>${items.length && items.every(p => selected.has(p.id)) ? '取消' : '全选'}${label} ${items.length}</button>`;
     return `<div class="avm-batch-foot">
-        <button type="button" class="avm-btn" data-act="select-all" ${shownIds.length ? '' : 'disabled'}>${allShown ? '全不选' : `全选${query || activeTag() ? '当前显示的' : ''}`}</button>
-        <span class="avm-hint">已选 ${selected.size} 个</span>
-        <span class="avm-flex"></span>
-        <button type="button" class="avm-btn is-confirm" data-act="delete-selected" ${selected.size ? '' : 'disabled'}><i class="fa-solid fa-trash"></i>删除选中 ${selected.size} 个</button>
+        ${toggle(page, 'select-page', '本页')}
+        ${list.length > page.length ? toggle(list, 'select-all', '结果') : ''}
+        <button type="button" class="avm-btn" data-act="select-none" ${selected.size ? '' : 'disabled'}>全部取消</button>
+        <span class="avm-hint">已选 ${selected.size} · 本页外 ${hidden}</span>
+        <button type="button" class="avm-btn is-confirm" data-act="delete-selected" ${selected.size ? '' : 'disabled'}>删除选中 ${selected.size} 个</button>
     </div>`;
 }
 
@@ -383,9 +363,11 @@ function importView() {
             <button type="button" class="avm-icon-btn" data-act="import" title="重新扫描" aria-label="重新扫描"><i class="fa-solid fa-arrows-rotate"></i></button>
         </div>`;
     if (!s || s.loading) return `${head}<div class="avm-empty"><i class="fa-solid fa-spinner fa-spin"></i><p>正在读取…</p></div>`;
+    if (s.readFailed && !s.items.length) return `${head}<div class="avm-empty"><p>读取酒馆密钥失败，暂时无法判断是否有配置。</p><button class="avm-btn" data-act="import">重新扫描</button></div>`;
     if (!s.items.length) return `${head}<div class="avm-empty"><i class="fa-solid fa-inbox"></i><p>酒馆和其他扩展里都没找到已保存的密钥</p></div>`;
 
     const group = s.openGroup === null ? null : s.groups.get(s.openGroup);
+    const groupCount = group?.filter(i => s.picked.has(i)).length || 0;
     const entries = group || s.topRows;
     const page = group ? s.memberPage : s.groupPage;
     const indices = entries.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
@@ -395,7 +377,8 @@ function importView() {
         if (!group && it.choiceGroup != null) {
             const members = s.groups.get(it.choiceGroup);
             return `<button type="button" class="avm-btn" data-act="open-group" data-group="${it.choiceGroup}">
-                ${esc(it.provider)} · ${esc(tail)} · 疑似重复 ${members.length} 条 · 展开</button>`;
+                <span>${esc(it.provider)} · ${esc(tail)}</span>
+                <b>疑似重复 ${members.length} 条 · 已选 ${members.filter(i => s.picked.has(i)).length} · 展开 <i class="fa-solid fa-chevron-right"></i></b></button>`;
         }
         const status = it.blocked || (it.upgrade ? '可补全' : it.changed ? '可另存'
             : it.existing ? (it.model ? '已有' : '已有：' + it.existing.name)
@@ -420,15 +403,15 @@ function importView() {
         ${!s.readFailed && s.items.some(it => it.blocked) ? '<p class="avm-hint">无法勾选的模型请先在酒馆的「API 连接配置」里检查并重新保存，再扫描。</p>' : ''}
         ${s.items.some(it => it.upgrade) ? '<p class="avm-hint">勾选「可补全」后导入，可以给原来自动命名的配置补上保存名和模型。</p>' : ''}
         ${s.items.some(it => it.changed) ? '<p class="avm-hint">「可另存」表示模型或连接已变。勾选导入会新增一条，保留原配置。</p>' : ''}
-        <p class="avm-hint">扫描到 ${s.total} 条 · 折叠后 ${s.topRows.length} 组 · 已选 ${s.picked.size} 项</p>
-        ${group ? '<button class="avm-link-btn" data-act="close-group">返回全部分组</button><p class="avm-hint">尾号相同，请按标签或记录 ID 逐项选择。</p>' : ''}
+        <p class="avm-hint">扫描到 ${s.total} 条 · 可直接新增 ${s.defaults.length} · 已有 ${s.items.filter(i=>i.existing).length} · 疑似重复 ${s.groups.size} 组<br>全部已选 ${s.picked.size} 项${group ? ` · 本组 ${groupCount} 项` : ''}</p>
+        ${group ? '<p class="avm-hint">尾号相同，请按标签或记录 ID 逐项选择。</p>' : ''}
         <div class="avm-import-list">${indices.map(row).join('')}</div>
         ${pageControls(page, entries.length)}
         <div class="avm-form-actions">
-            <button type="button" class="avm-btn" data-act="pick-all" ${!s.picked.size && !s.defaults.length ? 'disabled' : ''}>${s.picked.size ? '全不选' : '选中新项'}</button>
-            <span class="avm-hint avm-hide-sm">已有的配置只会补全缺的信息，不会重复创建</span>
+            ${group ? '<button type="button" class="avm-btn" data-act="unpick-group">取消本组选中</button><button type="button" class="avm-btn is-primary" data-act="close-group">返回汇总</button>' : `<button type="button" class="avm-btn" data-act="pick-all" ${!s.picked.size && !s.defaults.length ? 'disabled' : ''}>${s.picked.size ? '取消全部' : '选中新项'}</button>`}
+            ${group ? '' : '<span class="avm-hint avm-hide-sm">已有的配置只会补全缺的信息，不会重复创建</span>'}
             <span class="avm-flex"></span>
-            <button type="button" class="avm-btn is-primary" data-act="do-import" ${s.picked.size ? '' : 'disabled'}>
+            <button type="button" class="avm-btn is-primary" data-act="do-import" ${group ? 'hidden' : ''} ${s.picked.size ? '' : 'disabled'}>
                 <i class="fa-solid fa-file-import"></i>导入 ${s.picked.size} 项
             </button>
         </div>`;
@@ -472,6 +455,7 @@ function settingsView() {
                     : '当前酒馆未提供预设与 API 连接的绑定开关，此功能暂不可用'}</small></span>
                 <input type="checkbox" class="avm-switch" data-role="preset-api-protection" ${presetProtection.enabled ? 'checked' : ''} ${presetProtection.supported ? '' : 'disabled'}>
             </label>
+            ${row('pinActive', '正在使用的配置置顶', '搜索和标签筛选仍然生效。自定义排序时保留手动顺序。')}
             ${row('pill', '输入框旁的钥匙按钮', '点进 API 地址或密钥框时，在框边上显示一个小钥匙，点开就能选配置')}
             ${row('autoFillBound', '自动填入已绑定的配置', '框是空的、之前在这里用过某个配置时，一点进去就自动填好')}
             ${row('capture', '发现新密钥时提示保存', '酒馆新增密钥或反向代理预设、插件保存可识别的 API 配置、手动填写新密钥时，弹窗询问是否新增。开启自动导入会跳过弹窗。')}
@@ -503,6 +487,7 @@ function settingsView() {
                 配置保存在酒馆的扩展设置里（settings.json），和酒馆本身的设置一起备份。
             </div></div>
             ${updateSection()}
+            ${store.profiles.length ? `<fieldset class="avm-theme-settings"><legend>危险操作</legend><small>清空后无法撤销，建议先导出备份。</small><button type="button" class="avm-btn is-danger" data-act="clear-all" ${draft ? 'disabled title="请先处理编辑草稿"' : ''}>清空全部 ${store.profiles.length} 个配置</button></fieldset>` : ''}
         </div>`;
 }
 
@@ -536,16 +521,19 @@ export function render({ force = false } = {}) {
     const body = root.querySelector('.avm-body');
     // Background completion and reopening must not replace a live editor or IME input.
     if (!force && ((view === 'edit' && body.querySelector('[data-role="editor"]')) || queryComposing)) return;
-    const focused = document.activeElement;
-    const keepQuery = focused?.dataset?.role === 'query';
-    const caret = keepQuery ? focused.selectionStart : 0;
-    body.innerHTML = { list: listView, edit: editView, import: importView, settings: settingsView }[view]();
-    root.querySelectorAll('[data-view-btn]').forEach(b => b.classList.toggle('is-on', b.dataset.viewBtn === view));
-    if (keepQuery) {
-        const q = body.querySelector('[data-role="query"]');
-        q?.focus({ preventScroll: true });
-        q?.setSelectionRange(caret, caret);
+    updateTestAllBtn();
+    root.classList.toggle('avm-browse', view === 'list' && !selecting);
+    // Keep the actual focused node attached. Restoring focus after innerHTML can restart Android IME.
+    const toolbar = view === 'list' && body.querySelector('.avm-toolbar');
+    if (toolbar && toolbar.querySelector('[data-role="query"]') === document.activeElement) {
+        const results = listView(true);
+        toolbar.querySelector('[data-act="clear-search"]').hidden = !query;
+        while (toolbar.nextSibling) toolbar.nextSibling.remove();
+        toolbar.insertAdjacentHTML('afterend', results);
+    } else {
+        body.innerHTML = { list: listView, edit: editView, import: importView, settings: settingsView }[view]();
     }
+    root.querySelectorAll('[data-view-btn]').forEach(b => b.classList.toggle('is-on', b.dataset.viewBtn === view));
 }
 
 // ---------- actions ----------
@@ -603,7 +591,64 @@ async function handleBackup(file) {
     }
 }
 
+let draft = null;
+let dirty = false;
+function visitSettings() {
+    if (view === 'edit') {
+        if (drawerOpen(root) || modelSheetOpen()) return;
+        const body = root.querySelector('.avm-body');
+        draft = { nodes: [...body.childNodes], top: body.scrollTop, editId, draftFavs, dirty,
+            probeState: probeState?.busy ? null : probeState };
+        if (dirty) toastr.info('草稿暂存在本页，返回后继续编辑。刷新会丢失草稿。', TITLE);
+    }
+    go('settings');
+}
+
+function back() {
+    if (modelSheetOpen()) return closeModelMenu();
+    if (drawerOpen(root)) return closeKeys(root.querySelector('[data-role=editor]'));
+    if (view === 'settings' && draft) {
+        const body = root.querySelector('.avm-body');
+        view = 'edit';
+        ({ editId, draftFavs, dirty, probeState } = draft);
+        body.replaceChildren(...draft.nodes);
+        body.scrollTop = draft.top;
+        draft = null;
+        root.querySelector('[data-view-btn=settings]').classList.remove('is-on');
+        refreshTest();
+        return;
+    }
+    if (view === 'import' && importState?.openGroup != null) {
+        importState.openGroup = null;
+        return render();
+    }
+    if (view === 'edit' && dirty && !window.confirm('配置还有未保存的修改。放弃修改并返回列表？')) return;
+    if (view !== 'list') return go('list');
+    if (selecting) { selecting = false; selected.clear(); return render(); }
+    closePanel();
+}
+
+let undoTimer;
+let pendingUndo;
+function offerUndo(text, undo) {
+    clearTimeout(undoTimer);
+    pendingUndo = undo;
+    const bar = root.querySelector('.avm-undo');
+    bar.querySelector('span').textContent = text;
+    bar.hidden = false;
+    undoTimer = setTimeout(clearUndo, 8000);
+}
+function clearUndo() {
+    clearTimeout(undoTimer);
+    pendingUndo = null;
+    root.querySelector('.avm-undo').hidden = true;
+}
+function removeCards(ids) {
+    const undo = store.removeWithUndo(ids);
+    offerUndo('已删除 ' + ids.length + ' 个配置', undo);
+}
 function go(next, id = null) {
+    dirty = false;
     closeModelMenu();
     if (next !== 'list') {
         selecting = false;
@@ -648,7 +693,7 @@ async function startImport() {
     } catch (err) {
         if (request !== importState) return;
         console.error('[API Vault] import scan failed', err);
-        importState = { loading: false, canView: false, items: [], picked: new Set() };
+        importState = { loading: false, readFailed: true, items: [], picked: new Set() };
         toastr.error('读取酒馆密钥失败', TITLE);
     }
     if (view === 'import') render();
@@ -723,7 +768,16 @@ async function saveForm(form) {
     if (!existing && draftFavs.length) data.favModels = draftFavs;
     if (existing && !metadataOnly) switching.add(existing.id);
     const p = store.upsert({ ...data, id: editId || undefined });
+    if (!existing) {
+        query = tag = '';
+        listPage = Math.max(0, Math.floor(shownProfiles().findIndex(x => x.id === p.id) / PAGE_SIZE));
+    }
     go('list');
+    if (!existing) requestAnimationFrame(() => {
+        const el = root.querySelector('.avm-card[data-id="' + CSS.escape(p.id) + '"]');
+        el?.scrollIntoView({ block: 'center' });
+        el?.classList.add('avm-saved');
+    });
     if (metadataOnly) return toastr.success('已保存配置', TITLE, { timeOut: 1600 });
     await syncSaved(p, { isNew: !existing, keySwitch, keyOnly });
 }
@@ -813,6 +867,10 @@ function refreshTest() {
 // filters only by what the user types after opening it, and fills the box on a tap.
 
 function editorModels() {
+    if (quickModel) {
+        const { profile, current } = quickModel;
+        return [...new Set([current, profile.model, ...profile.models].filter(Boolean))];
+    }
     const p = editId ? store.get(editId) : null;
     return probeState ? (probeState.models || []) : (p?.models || []);
 }
@@ -823,7 +881,54 @@ function modelPlaceholder(models) {
 
 // The list is its own layer over the whole panel, not a dropdown under the box: a dropdown inside the
 // narrow form column overlapped the fields below and, with a translucent theme, let them show through.
+
 let modelSheet = null;
+let quickModel = null;
+
+function cardModelButton(p, active) {
+    const value = active ? st.currentModel() : p.model;
+    return `<button type="button" class="avm-field avm-quick-model ${active ? 'is-live' : ''}" data-act="quick-model"
+        ${switching.has(p.id) ? 'disabled' : ''} aria-haspopup="dialog" title="${esc(value || '选择模型')}">
+        <i class="fa-solid fa-cube"></i>${active ? '当前模型' : '预设模型'}
+        <span>${esc(value || '选择或填写模型')}</span><i class="fa-solid fa-chevron-down"></i>
+    </button>`;
+}
+
+function chooseCardModel(value) {
+    const { profile, active, source, current } = quickModel;
+    const model = value.trim();
+    if (!model) return toastr.info('请输入完整的模型 ID', TITLE);
+    if (store.get(profile.id) !== profile || switching.has(profile.id) || active !== isActiveInST(profile)
+        || (active && (source !== ctx.chatCompletionSettings?.chat_completion_source || current !== st.currentModel()))) {
+        closeModelMenu();
+        render();
+        return toastr.warning('配置或连接已变化，请重新选择', TITLE);
+    }
+    const previous = profile.model;
+    if (active && current !== model) {
+        st.applyModel(model);
+        if (st.currentModel() !== model) return toastr.warning('酒馆未接受该模型，请检查连接设置', TITLE);
+    }
+    closeModelMenu();
+    store.upsert({ id: profile.id, model });
+    const message = active ? '已切换至 ' + model : '已预设 ' + model;
+    if (active && !current) return toastr.success(esc(message), TITLE);
+    offerUndo(message, () => {
+        if (store.get(profile.id) !== profile || profile.model !== model || switching.has(profile.id)) return false;
+        if (active) {
+            if (!isActiveInST(profile) || source !== ctx.chatCompletionSettings?.chat_completion_source || st.currentModel() !== model) return false;
+            st.applyModel(current);
+            if (st.currentModel() !== current) return false;
+        } else if (isActiveInST(profile)) return false;
+        store.upsert({ id: profile.id, model: previous });
+        return true;
+    });
+}
+
+function pickerProfile() {
+    return quickModel?.profile || (editId && store.get(editId));
+}
+
 
 const modelSheetOpen = () => !!modelSheet?.isConnected;
 
@@ -848,12 +953,15 @@ function ensureModelSheet() {
         <div class="avm-subhead">
             <button type="button" class="avm-icon-btn" data-act="model-close" aria-label="返回"><i class="fa-solid fa-arrow-left"></i></button>
             <h3>选择模型</h3>
+            <button class="avm-icon-btn" type="button" data-act="refresh-models" aria-label="刷新模型列表" title="刷新模型列表"><i class="fa-solid fa-arrows-rotate"></i></button>
             <span class="avm-model-count"></span>
         </div>
+        <div class="avm-quick-note" hidden></div>
         <label class="avm-search">
             <i class="fa-solid fa-magnifying-glass"></i>
             <input type="text" data-role="model-search" placeholder="搜索模型" autocomplete="off" spellcheck="false" aria-label="搜索模型">
         </label>
+        <button type="button" class="avm-btn" data-act="quick-manual" hidden>使用输入的模型 ID</button>
         <ul class="avm-model-list" role="listbox"></ul>`;
     return modelSheet;
 }
@@ -861,36 +969,39 @@ function ensureModelSheet() {
 function renderModelList() {
     if (!modelSheet) return;
     const models = editorModels();
-    const q = modelSheet.querySelector('[data-role="model-search"]').value.trim().toLowerCase();
+    const typed = modelSheet.querySelector('[data-role="model-search"]').value.trim();
+    const q = typed.toLowerCase();
     const shown = q ? models.filter(m => m.toLowerCase().includes(q)) : models;
-    const cur = root.querySelector('[name="model"]')?.value.trim() || '';
+    const cur = quickModel ? quickModel.current : root.querySelector('[name="model"]')?.value.trim() || '';
+    modelSheet.querySelector('[data-act="quick-manual"]').hidden = !quickModel || !q || shown.length > 0;
     const { fav, rest } = splitFavorites(shown, editorFavs());
-    const item = (m, starred) => `<li role="option" data-model="${esc(m)}" aria-selected="${m === cur}" class="${m === cur ? 'is-on' : ''}">
+    const item = (m, starred) => `<li role="option" tabindex="0" data-model="${esc(m)}" aria-selected="${m === cur}" class="${m === cur ? 'is-on' : ''}">
         <span class="avm-model-name">${esc(m)}</span>
         <button type="button" class="avm-model-fav${starred ? ' is-fav' : ''}" data-fav="${esc(m)}" title="${starred ? '取消收藏' : '收藏，排到最上面'}" aria-label="${starred ? '取消收藏' : '收藏'} ${esc(m)}" aria-pressed="${starred}"><i class="fa-${starred ? 'solid' : 'regular'} fa-star"></i></button>
     </li>`;
     const restShown = rest.slice(0, 300);
     modelSheet.querySelector('.avm-model-count').textContent = q ? `${shown.length} / ${models.length}` : `${models.length} 个`;
+    modelSheet.querySelector('.avm-model-list').scrollTop = 0;
     modelSheet.querySelector('.avm-model-list').innerHTML = shown.length
         ? (fav.length ? `<li class="avm-model-group"><i class="fa-solid fa-star"></i>收藏</li>${fav.map(m => item(m, true)).join('')}` : '')
             + (fav.length && restShown.length ? '<li class="avm-model-group">全部模型</li>' : '')
             + restShown.map(m => item(m, false)).join('')
             + (rest.length > 300 ? `<li class="avm-model-more">还有 ${rest.length - 300} 个，输入关键字筛选</li>` : '')
-        : '<li class="avm-model-more">没有匹配的模型</li>';
+        : quickModel && !models.length ? '<li class="avm-model-more">还没有模型列表。可直接输入模型 ID，或返回卡片点听诊器获取列表。</li>' : '<li class="avm-model-more">没有匹配的模型</li>';
 }
 
 // Starred models of a profile not saved yet live here until the first save.
 let draftFavs = [];
 
 function editorFavs() {
-    const p = editId && store.get(editId);
+    const p = pickerProfile();
     return p ? p.favModels : draftFavs;
 }
 
 function toggleFavModel(model) {
     const list = editorFavs();
     const next = list.includes(model) ? list.filter(m => m !== model) : [...list, model];
-    const p = editId && store.get(editId);
+    const p = pickerProfile();
     if (p) {
         // Written straight onto the profile: starring is not an edit of the form and must not wait for 保存.
         p.favModels = next;
@@ -903,13 +1014,25 @@ function toggleFavModel(model) {
     modelSheet.querySelector('.avm-model-list').scrollTop = scroll;
 }
 
-function openModelMenu() {
-    if (!editorModels().length || !root.querySelector('[name="model"]')) return closeModelMenu();
+function openModelMenu(profile = null) {
+    if (!profile && (!editorModels().length || !root.querySelector('[name="model"]'))) return closeModelMenu();
+    if (profile) {
+        const active = isActiveInST(profile);
+        quickModel = { profile, active, current: active ? st.currentModel() : profile.model,
+            source: ctx.chatCompletionSettings?.chat_completion_source };
+        root.classList.add('avm-choosing');
+    }
     ensureModelSheet();
     if (!modelSheetOpen()) {
         const search = modelSheet.querySelector('[data-role="model-search"]');
         search.value = '';
+        search.placeholder = profile ? '搜索模型或输入完整 ID' : '搜索模型';
+        const note = modelSheet.querySelector('.avm-quick-note');
+        note.hidden = !profile;
+        note.textContent = profile ? profile.name + (quickModel.active ? ' · 选中后立即切换并保存' : ' · 只保存预设，不切换当前连接') : '';
         modelSheet.style.setProperty('--avm-model-opaque', opaqueBackground());
+        modelSheet.querySelector('[data-act=refresh-models]').hidden = !profile;
+        for (const child of root.children) child.setAttribute('inert', '');
         root.append(modelSheet);
         // On phones a focused search box would pop the keyboard over the list.
         if (!isTouch()) search.focus({ preventScroll: true });
@@ -919,7 +1042,12 @@ function openModelMenu() {
 }
 
 function closeModelMenu() {
-    modelSheet?.remove();
+    quickModel = null;
+    root?.classList.remove("avm-choosing");
+    if (modelSheetOpen()) {
+        modelSheet.remove();
+        for (const child of root.children) child.removeAttribute('inert');
+    }
 }
 
 function setModel(value) {
@@ -1077,13 +1205,23 @@ async function runCardTest(p) {
 }
 
 let testingAll = false;
+let stopBatch = false;
+let batchController;
+let completed = 0;
+let planned = 0;
 
 /** The header button spins while a batch test runs. */
 function updateTestAllBtn() {
     const btn = root?.querySelector('[data-act="test-all"]');
     if (!btn) return;
-    btn.disabled = testingAll;
-    btn.querySelector('i').className = testingAll ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-stethoscope';
+    btn.hidden = view !== 'list' && !testingAll;
+    btn.disabled = testingAll && stopBatch;
+    btn.querySelector('i').className = testingAll ? 'fa-solid fa-stop' : 'fa-solid fa-stethoscope';
+    const bar = root.querySelector('.avm-progress');
+    bar.hidden = !testingAll;
+    bar.textContent = testingAll ? (stopBatch ? '正在停止' : '停止测试') + ' · ' + completed + ' / ' + planned : '';
+    btn.title = testingAll ? '停止测试' : '测试全部筛选结果';
+    btn.setAttribute('aria-label', btn.title);
 }
 
 /**
@@ -1091,12 +1229,21 @@ function updateTestAllBtn() {
  * go one after another. probe() has its own timeout, so a dead site ends as a failure instead of hanging.
  */
 async function runTestAll() {
-    if (testingAll) return;
+    if (testingAll) {
+        stopBatch = true;
+        batchController?.abort();
+        return updateTestAllBtn();
+    }
     // An open editor may hold unsaved input; the results show up once the user goes back to the list.
     if (view !== 'list' && view !== 'edit') go('list');
     const list = shownProfiles().filter(p => !testing.has(p.id) && (p.url || p.key || (p.stRef && !p.stMissing)));
     if (!list.length) return toastr.info('没有可以测试的配置', TITLE, { timeOut: 1600 });
+    if (list.length > 1 && !window.confirm('将向筛选结果中的 ' + list.length + ' 个配置请求模型列表，继续？')) return;
     testingAll = true;
+    completed = 0;
+    planned = list.length;
+    stopBatch = false;
+    batchController = new AbortController();
     updateTestAllBtn();
     for (const p of list) testing.add(p.id);
     render();
@@ -1104,28 +1251,37 @@ async function runTestAll() {
     let bad = 0;
     const one = async p => {
         try {
-            const r = await probe(p);
+            const r = await probe(p, batchController.signal);
             if (!r.stale) ok++;
         } catch (err) {
-            if (!err.stale) bad++;
+            if (!stopBatch && !err.stale) bad++;
         } finally {
             testing.delete(p.id);
+            if (!stopBatch) completed++;
+            updateTestAllBtn();
             render();
         }
     };
     try {
         await Promise.all(hostQueues(list).map(async queue => {
-            for (const p of queue) await one(p);
+            for (const p of queue) {
+                if (stopBatch) break;
+                await one(p);
+            }
         }));
     } finally {
+        for (const p of list) testing.delete(p.id);
+        batchController = null;
         testingAll = false;
+        render();
         updateTestAllBtn();
     }
-    const text = `测试完成：${ok} 个正常${bad ? `，${bad} 个失败` : ''}`;
+    const text = `${stopBatch ? "已停止" : "测试完成"}：${ok} 个正常${bad ? `，${bad} 个失败` : ''}`;
     toastr[bad ? 'warning' : 'success'](text, TITLE, { timeOut: 2600 });
 }
 
 async function onClick(e) {
+    if (modelSheetOpen() && !modelSheet.contains(e.target)) return;
     const favBtn = e.target.closest('.avm-model-list [data-fav]');
     if (favBtn) {
         e.stopPropagation();
@@ -1139,6 +1295,8 @@ async function onClick(e) {
     }
     const modelItem = e.target.closest('.avm-model-list [data-model]');
     if (modelItem) {
+        if (quickModel) return chooseCardModel(modelItem.dataset.model);
+        dirty = true;
         setModel(modelItem.dataset.model);
         return closeModelMenu();
     }
@@ -1156,13 +1314,13 @@ async function onClick(e) {
     const el = e.target.closest('[data-act], [data-view-btn]');
     if (!el || el.disabled) return;
     if (el.dataset.viewBtn) {
-        if (el.dataset.viewBtn === 'import') return startImport();
-        return go(view === el.dataset.viewBtn ? 'list' : el.dataset.viewBtn);
+        return view === 'settings' ? back() : visitSettings();
     }
     const id = el.closest('[data-id]')?.dataset.id;
     const p = id && store.get(id);
     const form = root.querySelector('[data-role="editor"]');
 
+    if (view === 'edit' && ['parse','done-keys','model-clear'].includes(el.dataset.act)) dirty = true;
     switch (el.dataset.act) {
         case 'export-backup': return handleBackup();
         case 'restore-backup': return root.querySelector('[data-role="backup-file"]').click();
@@ -1183,29 +1341,37 @@ async function onClick(e) {
             render();
             root.querySelector('.avm-body').scrollTop = 0;
             return;
-        case 'review-copies':
-            reviewCopies = !reviewCopies;
-            listPage = 0;
-            selected.clear();
-            selecting = false;
-            return render();
         case 'close': return closePanel();
         case 'test-all': return runTestAll();
         case 'check-update': {
+            if (draft?.dirty) return toastr.warning('请先返回保存草稿，更新会刷新页面。', TITLE);
             el.disabled = true;
             const s = await checkForUpdates({ prompt: false, manual: true });
             toastr[s.error ? 'error' : s.updatable ? 'info' : 'success'](s.error ? `检查失败：${esc(s.error)}` : s.updatable ? `有新版本${s.remote ? ` ${esc(s.remote)}` : ''}` : '已是最新版本', TITLE, { timeOut: s.error ? 8000 : 2000 });
             return view === 'settings' && render();
         }
         case 'run-update': {
+            if (draft?.dirty) return toastr.warning('请先返回保存草稿，更新会刷新页面。', TITLE);
             el.disabled = true;
             if (!(await runUpdate())) el.disabled = false;
             return;
         }
         case 'changelog': return showChangelog();
+        case 'clear-search':
+            query = '';
+            listPage = 0;
+            render({ force: true });
+            root.querySelector('[data-role=query]')?.focus({preventScroll:true});
+            return;
         case 'new': return go('edit', null);
         case 'edit': return go('edit', id);
-        case 'back': return go('list');
+        case 'back': return back();
+        case 'undo': {
+            const undo = pendingUndo;
+            clearUndo();
+            if (undo && !undo()) toastr.warning('配置或连接已经变化，无法撤销。', TITLE);
+            return;
+        }
         case 'import': return startImport();
         case 'copy-url': return p && copy(p.url, '地址');
         case 'copy-key': {
@@ -1233,7 +1399,10 @@ async function onClick(e) {
             form.dataset.keyStamp = hashKey(selectedInput(form).value.trim());
             return openKeys(form);
         case 'done-keys':
-            if (closeKeys(form, true) && form.dataset.keyStamp !== hashKey(selectedInput(form).value.trim())) invalidateEditorTest();
+            if (closeKeys(form, true)) {
+                if (form.dataset.keyStamp !== hashKey(selectedInput(form).value.trim())) invalidateEditorTest();
+                toastr.info('已应用到表单，点击保存后才会生效。', TITLE);
+            }
             return;
         case 'cancel-keys': return closeKeys(form);
         case 'add-key': return addKey(form);
@@ -1318,6 +1487,26 @@ async function onClick(e) {
             toastr[r === 'done' || r === 'same' ? 'success' : 'info'](syncLabel[r] || '没有同步', TITLE, { timeOut: 1600 });
             return refreshBindings();
         }
+        case 'quick-model': return p && openModelMenu(p);
+        case 'refresh-models': {
+            const session = quickModel;
+            if (!session || testing.has(session.profile.id)) return;
+            el.disabled = true;
+            el.querySelector('i').classList.add('fa-spin');
+            try {
+                await runCardTest(session.profile);
+                if (quickModel === session) renderModelList();
+            } finally {
+                el.disabled = false;
+                el.querySelector('i').classList.remove('fa-spin');
+            }
+            return;
+        }
+        case 'quick-manual': {
+            const id = modelSheet.querySelector('input').value.trim();
+            if (quickModel && id && window.confirm('列表中没有「' + id + '」，还未验证是否可用。确定使用这个模型 ID？')) chooseCardModel(id);
+            return;
+        }
         case 'model-toggle': return modelSheetOpen() ? closeModelMenu() : openModelMenu();
         case 'model-close': return closeModelMenu();
         case 'model-clear': {
@@ -1328,9 +1517,9 @@ async function onClick(e) {
         case 'delete': {
             const cur = store.get(editId);
             if (!cur) return;
-            const note = cur.stRef ? '只删除管理器里的记录，酒馆里保存的密钥不受影响。' : '删除后无法恢复。';
+            const note = cur.stRef ? '只删除管理器里的记录，酒馆里保存的密钥不受影响。' : '删除后可在 8 秒内撤销。';
             if (!(await confirmDialog(`删除「${cur.name}」？`, note))) return;
-            store.remove(cur.id);
+            removeCards([cur.id]);
             return go('list');
         }
         case 'card-delete': {
@@ -1347,8 +1536,7 @@ async function onClick(e) {
             }
             armedDelete = null;
             clearTimeout(armTimer);
-            store.remove(p.id);
-            toastr.success(`已删除「${esc(p.name)}」${p.stRef || p.proxyRef || p.extRefs.length ? '，酒馆和插件里的原数据没动' : ''}`, TITLE, { timeOut: 2000 });
+            removeCards([p.id]);
             return render();
         }
         case 'move-up':
@@ -1435,8 +1623,11 @@ async function onClick(e) {
             armedDelete = null;
             return render();
         }
+        case 'select-none': selected.clear(); return render();
+        case 'select-page':
         case 'select-all': {
-            const ids = shownProfiles().map(x => x.id);
+            const matches = shownProfiles();
+            const ids = (el.dataset.act === 'select-page' ? matches.slice(listPage * PAGE_SIZE, (listPage + 1) * PAGE_SIZE) : matches).map(x => x.id);
             const all = ids.length > 0 && ids.every(id => selected.has(id));
             for (const id of ids) all ? selected.delete(id) : selected.add(id);
             return render();
@@ -1444,18 +1635,18 @@ async function onClick(e) {
         case 'delete-selected': {
             const picks = [...selected].map(id => store.get(id)).filter(Boolean);
             if (!picks.length) return;
+            const visible = new Set(shownProfiles().slice(listPage * PAGE_SIZE, (listPage + 1) * PAGE_SIZE));
             const names = picks.slice(0, 5).map(x => `「${x.name}」`).join('、') + (picks.length > 5 ? ` 等 ${picks.length} 个` : '');
             const ok = await confirmDialog(
                 `删除选中的 ${picks.length} 个配置？`,
-                `${names}
+                `其中 ${picks.filter(x => !visible.has(x)).length} 个不在本页。\n${names}
 
-只删除管理器里的记录和输入框绑定，酒馆里的密钥、代理预设和各插件自己的设置都不会动。删除后无法恢复。`,
+只删除管理器里的记录和输入框绑定，酒馆里的密钥、代理预设和各插件自己的设置都不会动。删除后可在 8 秒内撤销。`,
             );
             if (!ok) return;
-            store.removeMany(picks.map(x => x.id));
+            removeCards(picks.map(x => x.id));
             selected.clear();
             selecting = false;
-            toastr.success(`已删除 ${picks.length} 个配置`, TITLE, { timeOut: 2000 });
             return render();
         }
         case 'clear-all': {
@@ -1463,13 +1654,18 @@ async function onClick(e) {
             if (!n) return;
             const ok = await confirmDialog(
                 `清空全部 ${n} 个配置？`,
-                '只清空管理器里的记录和输入框绑定，酒馆里的密钥、代理预设和各插件自己的设置都不会动。清空后可以用「扫描」重新导入。',
+                '只清空管理器里的记录和输入框绑定，酒馆里的密钥、代理预设和各插件自己的设置都不会动。仅存于管理器的配置无法通过扫描找回。',
             );
             if (!ok) return;
+            if (draft) return toastr.warning('请先返回处理配置草稿', TITLE);
+            clearUndo();
             store.clearAll();
             toastr.success(`已清空 ${n} 个配置`, TITLE, { timeOut: 2000 });
             return render();
         }
+        case 'unpick-group':
+            for (const i of importState.groups.get(importState.openGroup) || []) importState.picked.delete(i);
+            return render();
         case 'pick-all': {
             const s = importState;
             if (!s?.items) return;
@@ -1627,7 +1823,7 @@ function updatePanelLayer() {
         panelDialog.setAttribute('aria-label', TITLE);
         panelDialog.addEventListener('cancel', e => {
             e.preventDefault();
-            closePanel();
+            back();
         });
         document.body.append(panelDialog);
     }
@@ -1712,6 +1908,8 @@ export function openPanel() {
 }
 
 export function closePanel() {
+    if (modelSheetOpen()) return closeModelMenu();
+    if ((view === 'edit' && dirty && !drawerOpen(root)) || draft?.dirty) toastr.info('草稿保留在本页，重新打开可继续。刷新前请先保存。', TITLE);
     if (drawerOpen(root)) return closeKeys(root.querySelector('[data-role=editor]'));
     closeModelMenu();
     root.classList.remove('is-open');
@@ -1743,16 +1941,20 @@ export function initPanel(context) {
             </div>
             <nav class="avm-head-actions">
                 <button type="button" class="avm-icon-btn" data-act="test-all" title="一键测试列表里显示的全部配置（只拉模型列表，不消耗额度）" aria-label="一键测试全部配置"><i class="fa-solid fa-stethoscope"></i></button>
-                <button type="button" class="avm-icon-btn" data-view-btn="import" title="从酒馆导入" aria-label="从酒馆导入"><i class="fa-solid fa-file-import"></i></button>
                 <button type="button" class="avm-icon-btn" data-view-btn="settings" title="设置" aria-label="设置"><i class="fa-solid fa-sliders"></i></button>
                 <button type="button" class="avm-icon-btn" data-act="close" title="关闭" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
             </nav>
         </header>
         <input type="file" accept=".json,application/json" data-role="backup-file" hidden>
+        <button type="button" class="avm-btn avm-progress" data-act="test-all" hidden></button>
+        <div class="avm-undo" role="status" hidden><span></span><button class="avm-btn" data-act="undo">撤销</button></div>
         <div class="avm-body"></div>`;
     document.body.append(root);
 
     root.addEventListener('click', e => onClick(e).catch(err => console.error('[API Vault]', err)));
+    const markDirty = e => { if (view === 'edit' && e.target.closest('form') && !e.target.matches('[data-role=filter-keys]')) dirty = true; };
+    root.addEventListener('input', markDirty);
+    root.addEventListener('change', markDirty);
     root.addEventListener('input', onInput);
     root.addEventListener('pointerdown', e => {
         if (e.target.dataset.role === 'fab-size') fabSizeEditing = true;
@@ -1783,13 +1985,21 @@ export function initPanel(context) {
         saveForm(e.target).catch(err => console.error('[API Vault]', err));
     });
     root.addEventListener('keydown', e => {
+        if (modelSheetOpen() && !e.isComposing && !e.target.closest('button')) {
+            const rows = [...modelSheet.querySelectorAll('[data-model]')];
+            const i = rows.indexOf(e.target);
+            if (rows.length && ['ArrowDown','ArrowUp'].includes(e.key)) {
+                e.preventDefault();
+                rows[e.key === 'ArrowDown' ? (i + 1) % rows.length : i <= 0 ? rows.length - 1 : i - 1].focus();
+            } else if (i >= 0 && ['Enter',' '].includes(e.key)) {
+                e.preventDefault();
+                rows[i].click();
+            }
+        }
         if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
-            if (drawerOpen(root)) closeKeys(root.querySelector('[data-role=editor]'));
-            else if (modelSheetOpen()) closeModelMenu();
-            else if (view !== 'list') go('list');
-            else closePanel();
+            back();
         }
     });
 

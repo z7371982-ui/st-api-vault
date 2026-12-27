@@ -36,26 +36,35 @@ function friendly(err) {
 }
 
 // AbortSignal.timeout is missing on older Android WebViews (Chrome < 103), which many Termux users browse with.
-function timeoutSignal(ms) {
+function timeoutSignal(ms, stop) {
+    if (stop) {
+        if (stop.aborted) throw new Error('已停止');
+        if (typeof AbortSignal.any === 'function') return AbortSignal.any([stop, timeoutSignal(ms)]);
+        const c = new AbortController();
+        const abort = () => c.abort();
+        stop.addEventListener('abort', abort, { once: true });
+        setTimeout(() => { stop.removeEventListener('abort', abort); abort(); }, ms);
+        return c.signal;
+    }
     if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
     const c = new AbortController();
     setTimeout(() => c.abort(), ms);
     return c.signal;
 }
 
-async function postST(path, body) {
+async function postST(path, body, stop) {
     const res = await fetch(path, {
         method: 'POST',
         headers: ctx.getRequestHeaders(),
         body: JSON.stringify(body),
-        signal: timeoutSignal(TIMEOUT),
+        signal: timeoutSignal(TIMEOUT, stop),
     });
     const data = await res.json().catch(() => null);
     return { res, data };
 }
 
-async function modelsViaST(body) {
-    const { res, data } = await postST(STATUS, body);
+async function modelsViaST(body, stop) {
+    const { res, data } = await postST(STATUS, body, stop);
     if (!res.ok) throw new ProbeError(httpMessage(res.status), res.status);
     return checkedModels(data);
 }
@@ -70,8 +79,8 @@ function checkedModels(data) {
     return models;
 }
 
-async function modelsDirect(url, headers) {
-    const res = await fetch(url, { headers, signal: timeoutSignal(TIMEOUT) });
+async function modelsDirect(url, headers, stop) {
+    const res = await fetch(url, { headers, signal: timeoutSignal(TIMEOUT, stop) });
     if (!res.ok) throw new ProbeError(httpMessage(res.status), res.status);
     const data = await res.json().catch(() => {
         throw new ProbeError('返回的不是 JSON，地址可能不对');
@@ -79,26 +88,27 @@ async function modelsDirect(url, headers) {
     return checkedModels(data);
 }
 
-async function listAt(base, key) {
+async function listAt(base, key, stop) {
     if (isAnthropic(base)) {
         // Anthropic allows browser calls with this header; ST's status route does not cover Claude.
         return modelsDirect(`${base}/models`, {
             'x-api-key': key,
             'anthropic-version': '2023-06-01',
             'anthropic-dangerous-direct-browser-access': 'true',
-        });
+        }, stop);
     }
     const google = isGoogle(base);
     const body = google
         ? { chat_completion_source: 'makersuite', reverse_proxy: googleRoot(base), proxy_password: key }
         : { chat_completion_source: 'openai', reverse_proxy: base, proxy_password: key };
     try {
-        return await modelsViaST(body);
+        return await modelsViaST(body, stop);
     } catch (stErr) {
+        if (stop?.aborted) throw stErr;
         const url = google ? `${googleRoot(base)}/v1beta/models?key=${encodeURIComponent(key)}` : `${base}/models`;
         const headers = !google && key ? { Authorization: `Bearer ${key}` } : {};
         try {
-            return await modelsDirect(url, headers);
+            return await modelsDirect(url, headers, stop);
         } catch (err) {
             // A CORS / network failure says nothing useful; keep ST's answer then.
             throw err instanceof ProbeError && err.status ? err : friendly(stErr);
@@ -130,7 +140,7 @@ function save(p, token, patch) {
  * Tests the connection by listing models. Works on saved profiles and on unsaved editor drafts.
  * @returns {Promise<{ok:true, ms:number, base:string, models:string[], via:string, stale:boolean}>}
  */
-export async function probe(profile) {
+export async function probe(profile, stop) {
     // The store mutates records in place; do not let edits change an in-flight request's identity.
     const p = { ...profile, stRef: profile.stRef ? { ...profile.stRef } : null };
     const token = {};
@@ -147,14 +157,14 @@ export async function probe(profile) {
         let via = '';
 
         if (!key && p.stRef && !p.stMissing) {
-            models = await modelsViaST(stSecretBody(p));
+            models = await modelsViaST(stSecretBody(p), stop);
             via = '酒馆保存的密钥';
         } else if (st.localProxyInfo(p).source === 'claude') {
             throw new ProbeError('酒馆不支持通过 Claude 反向代理获取模型列表，请直接填写模型后在酒馆测试。');
         } else if (st.localGoogleProxy(p)) {
             // Let the ST server resolve localhost and select its configured Gemini API version.
             // A direct retry from a phone would send the proxy password to the phone instead.
-            models = await modelsViaST({ chat_completion_source: 'makersuite', reverse_proxy: base, proxy_password: key });
+            models = await modelsViaST({ chat_completion_source: 'makersuite', reverse_proxy: base, proxy_password: key }, stop);
             via = 'Google AI Studio 反向代理';
         } else {
             const bases = baseCandidates(p.url);
@@ -162,7 +172,7 @@ export async function probe(profile) {
             let lastErr = null;
             for (const b of bases) {
                 try {
-                    models = await listAt(b, key);
+                    models = await listAt(b, key, stop);
                     base = b;
                     lastErr = null;
                     break;
@@ -175,10 +185,12 @@ export async function probe(profile) {
             if (lastErr) throw lastErr;
         }
 
+        if (stop?.aborted) return { stale: true };
         const ms = Math.round(performance.now() - t0);
         const saved = save(p, token, { models, modelsAt: Date.now(), health: { ok: true, ms, at: Date.now(), count: models.length, base } });
         return { ok: true, ms, base, models, via, stale: !!p.id && !saved };
     } catch (err) {
+        if (stop?.aborted) return { stale: true };
         const e = friendly(err);
         const saved = save(p, token, { health: { ok: false, ms: 0, at: Date.now(), error: e.message } });
         e.stale = !!p.id && !saved;

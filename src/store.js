@@ -91,6 +91,29 @@ export const store = {
     },
 
     /** Removes several profiles and their bindings with one save. */
+    // Short-lived, memory-only undo. Do not roll back later edits to unrelated profiles.
+    removeWithUndo(ids) {
+        const s = this.settings;
+        const drop = new Set(ids);
+        const rows = s.profiles.map((p,i) => [p,i]).filter(([p]) => drop.has(p.id));
+        const bindings = Object.entries(s.bindings).filter(([,b]) => drop.has(b.profileId));
+        const order = [...s.options.order];
+        const old = new Set(s.removedRefs);
+        this.removeMany(ids);
+        const added = new Set(s.removedRefs.filter(r => !old.has(r)));
+        return () => {
+            if (s !== this.settings || rows.some(([p]) => this.get(p.id))) return false;
+            for (const [p,i] of rows) s.profiles.splice(i,0,p);
+            for (const [key,b] of bindings) if (!s.bindings[key]) s.bindings[key] = b;
+            order.forEach((id,i) => {
+                if (drop.has(id) && !s.options.order.includes(id)) s.options.order.splice(i,0,id);
+            });
+            s.removedRefs = s.removedRefs.filter(r => !added.has(r));
+            this.save();
+            return true;
+        };
+    },
+
     removeMany(ids) {
         const drop = new Set(ids);
         const s = this.settings;
