@@ -1,3 +1,5 @@
+import { prepareCleanup, checkKeys, cleanupView, chosen, dropKeys, keyPlan, unchanged, locked } from './cleanup.js';
+let cleanup = null;
 // The manager panel: a side dock that lists profiles, edits them, imports from SillyTavern
 // and always shows which field a click on "填入" would go to.
 import { drawerOpen, openKeys, closeKeys, updateSummary, filterKeys, addKey, removeKey } from './key-drawer.js';
@@ -123,7 +125,7 @@ function allTags() {
 
 /** The tag a filter is set to, or '' when the tag bar is off or the tag no longer exists. */
 function activeTag() {
-    return store.options.tagBar && allTags().includes(tag) ? tag : '';
+    return allTags().includes(tag) ? tag : '';
 }
 
 /** Profiles the list shows right now: search and tag filter applied. */
@@ -159,6 +161,7 @@ const switching = new Set();
 function card(p, bindings) {
     const out = store.isOutOfSync(p);
     const synced = p.stRef && !out;
+    const swap = selecting ? '' : keyPicker(p, switching.has(p.id));
     const keyText = maskKey(p.key) || (p.keyHint ? `${p.keyHint}` : '');
     const active = isActiveInST(p);
     const badges = [
@@ -170,7 +173,7 @@ function card(p, bindings) {
         p.extRefs.length ? `<span class="avm-badge" title="${esc(`同步到：${[...new Set(p.extRefs.map(r => r.source))].join('、')}`)}"><i class="fa-solid fa-puzzle-piece"></i>${p.extRefs.length} 个扩展</span>` : '',
         synced && !active && !p.stMissing ? `<span class="avm-badge is-ok" title="已存进酒馆：${esc(st.providerName(p.stRef.key))}"><i class="fa-solid fa-link"></i>酒馆</span>` : '',
         out ? '<span class="avm-badge is-warn" title="密钥改过，酒馆里还是旧的"><i class="fa-solid fa-rotate"></i>待同步</span>' : '',
-        !p.key && p.stRef ? '<span class="avm-badge" title="酒馆只给了掩码，只能在酒馆内切换使用"><i class="fa-solid fa-lock"></i>仅酒馆</span>' : '',
+        !p.key && p.stRef ? '<span class="avm-badge" title="酒馆隐藏了密钥，不能复制到其他插件"><i class="fa-solid fa-lock"></i>只能在酒馆里使用</span>' : '',
         bindings.length ? `<span class="avm-badge" title="${esc(bindings.map(([, b]) => b.place?.plugin || b.scope || b.label).filter(Boolean).join('、'))}"><i class="fa-solid fa-thumbtack"></i>${bindings.length} 处</span>` : '',
     ].join('');
 
@@ -196,11 +199,11 @@ function card(p, bindings) {
         <div class="avm-card-fields">
             ${[['url', '地址', 'globe', p.url], ['key', '密钥', 'key', keyText]].map(([kind,label,icon,value]) => `
                 <div class="avm-field">
-                    <i class="fa-solid fa-${icon}"></i><span class="${kind === 'key' ? 'avm-mono' : ''}">${esc(value || '—')}</span>
+                    ${kind === 'key' && swap ? swap : `<i class="fa-solid fa-${icon}"></i>`}<span class="${kind === 'key' ? 'avm-mono' : ''}">${esc(value || '—')}</span>
                     <button type="button" class="avm-icon-btn" data-act="copy-${kind}" ${value ? '' : 'disabled'} title="复制${label}" aria-label="复制${label}"><i class="fa-regular fa-copy"></i></button>
                 </div>`).join('')}
         </div>
-        ${keyPicker(p, selecting || switching.has(p.id))}
+        ${p.keyRing.length === 1 && p.keyRing[0].note ? `<span class="avm-hint">密钥备注 · ${esc(p.keyRing[0].note)}</span>` : ''}
         ${selecting ? "" : cardModelButton(p, active)}
         ${badges || p.tags.length ? `<div class="avm-card-meta">${badges}${p.tags.map(x => `<span class="avm-tag">#${esc(x)}</span>`).join('')}</div>` : ''}
         <div class="avm-card-actions">
@@ -274,8 +277,11 @@ function listView(resultsOnly = false) {
             <span class="avm-list-count">${list.length === store.profiles.length ? `共 ${list.length} 个` : `${list.length} / ${store.profiles.length} 个`}</span>
             <label class="avm-chip-control" title="列表排序">
                 <i class="fa-solid fa-arrow-down-wide-short" aria-hidden="true"></i>
+                <span aria-hidden="true">${SORTS.find(([v]) => v === normalizeSort(store.options.sort))[1]}</span>
+                <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
                 <select data-role="sort" aria-label="列表排序">
                     ${SORTS.map(([v, label]) => `<option value="${v}" ${normalizeSort(store.options.sort) === v ? 'selected' : ''}>${label}</option>`).join('')}
+                    <option value="pin">${store.options.pinActive && store.options.sort !== "custom" ? "取消正在用的配置置顶" : "正在用的配置置顶"}</option>
                 </select>
             </label>
             <button type="button" class="avm-chip-control${selecting ? ' is-on' : ''}" data-act="select-mode" aria-pressed="${selecting}" title="勾选多个配置一起删除">
@@ -283,8 +289,12 @@ function listView(resultsOnly = false) {
             </button>
         </div>
         ${normalizeSort(store.options.sort) === 'custom' && !selecting ? '<span class="avm-hint avm-listbar-hint">用卡片右上的 ↑ ↓ 调整顺序，钥匙按钮弹出的列表也按这个顺序</span>' : ''}
-        ${selecting ? '<span class="avm-hint avm-listbar-hint">点卡片勾选要删除的配置，底部确认删除</span>' : ''}` : ''}
-        ${store.options.tagBar ? tagBarHtml(allTags(), activeTag(), store.profiles.length) : ''}
+        ${selecting ? '<span class="avm-hint avm-listbar-hint">删整条配置请勾选卡片。想保留地址，请点「测试并清理密钥」。</span>' : ''}` : ''}
+        ${selecting ? `<div class="avm-clean-tabs">
+            <button class="avm-btn" data-act="clean-start" ${testingAll || !list.length ? 'disabled':''}>测试并清理密钥</button>
+            <button class="avm-btn is-danger" data-act="delete-every" ${query || activeTag() ? 'disabled title="请先取消筛选"':''}>删除全部 ${store.profiles.length} 条</button>
+        </div>` : ''}
+        ${tagBarHtml(allTags(), activeTag(), store.profiles.length)}
         <div class="avm-list">${page.length ? page.map(p => card(p, pageBindings.get(p.id))).join('') : empty}</div>
         ${pageControls(listPage, list.length)}
         ${selecting && store.profiles.length ? batchFoot(list, page) : ''}`;
@@ -324,7 +334,7 @@ function editView() {
                 <input name="name" type="text" value="${esc(v.name)}" placeholder="留空则用网站域名">
             </label>
             ${routeFields(v)}
-            <label class="avm-label"><span data-role="address-title">${route.slot ? 'API 地址' : '代理服务器 URL'}</span>
+            <label class="avm-label"><span data-role="address-title">${route.slot ? 'API 地址' : '代理服务器地址'}</span>
                 <input name="url" data-default-url="${esc(route.slot && route.slot !== 'api_key_custom' ? st.providerUrl(route.slot) : '')}" type="text" inputmode="url" value="${esc(v.url)}" placeholder="https://api.openai.com/v1" spellcheck="false">
             </label>
             ${keyFields(v)}
@@ -380,10 +390,10 @@ function importView() {
                 <span>${esc(it.provider)} · ${esc(tail)}</span>
                 <b>疑似重复 ${members.length} 条 · 已选 ${members.filter(i => s.picked.has(i)).length} · 展开 <i class="fa-solid fa-chevron-right"></i></b></button>`;
         }
-        const status = it.blocked || (it.upgrade ? '可补全' : it.changed ? '可另存'
+        const status = it.blocked || (it.upgrade ? '补充信息' : it.changed ? '可另存'
             : it.existing ? (it.model ? '已有' : '已有：' + it.existing.name)
                 : it.removed ? '已移除' : it.urlOnly ? '仅地址' : '新');
-        const label = group ? '记录 ID · ' + it.stRef.id : '';
+        const label = group ? '记录编号 · ' + it.stRef.id : '';
         const detail = it.model ? [it.source, hostOf(it.url) || it.provider, it.urlOnly || it.blocked ? '' : tail].filter(Boolean).join(' · ') : '';
         return `<label class="avm-import-row${it.model ? ' avm-model-import' : ''}">
             <input type="checkbox" data-pick="${i}" ${it.blocked ? 'disabled' : ''} ${s.picked.has(i) ? 'checked' : ''}>
@@ -399,17 +409,17 @@ function importView() {
     };
     return `${head}
         ${s.readFailed ? '<p class="avm-hint">本次没能读取酒馆密钥，请重新扫描。</p>'
-            : s.canView || !s.items.some(it => it.stRef) ? '' : '<p class="avm-hint">密钥已隐藏，导入后仍可在酒馆里切换。要填入其他插件，请在管理器里补上密钥。</p>'}
+            : s.canView || !s.items.some(it => it.stRef) ? '' : '<p class="avm-hint">密钥已隐藏，导入后仍可在酒馆里切换。要在其他插件里用，请先填入完整密钥。</p>'}
         ${!s.readFailed && s.items.some(it => it.blocked) ? '<p class="avm-hint">无法勾选的模型请先在酒馆的「API 连接配置」里检查并重新保存，再扫描。</p>' : ''}
-        ${s.items.some(it => it.upgrade) ? '<p class="avm-hint">勾选「可补全」后导入，可以给原来自动命名的配置补上保存名和模型。</p>' : ''}
+        ${s.items.some(it => it.upgrade) ? '<p class="avm-hint">勾选「补充信息」，给已有配置补上名称和模型。</p>' : ''}
         ${s.items.some(it => it.changed) ? '<p class="avm-hint">「可另存」表示模型或连接已变。勾选导入会新增一条，保留原配置。</p>' : ''}
-        <p class="avm-hint">扫描到 ${s.total} 条 · 可直接新增 ${s.defaults.length} · 已有 ${s.items.filter(i=>i.existing).length} · 疑似重复 ${s.groups.size} 组<br>全部已选 ${s.picked.size} 项${group ? ` · 本组 ${groupCount} 项` : ''}</p>
-        ${group ? '<p class="avm-hint">尾号相同，请按标签或记录 ID 逐项选择。</p>' : ''}
+        <p class="avm-hint">扫描到 ${s.total} 条 · 可新增 ${s.defaults.length} · 已有 ${s.items.filter(i=>i.existing).length} · 疑似重复 ${s.groups.size} 组<br>全部已选 ${s.picked.size} 项${group ? ` · 本组 ${groupCount} 项` : ''}</p>
+        ${group ? '<p class="avm-hint">尾号相同也可能是不同的密钥。请核对名称和编号，再勾选要导入的项。</p>' : ''}
         <div class="avm-import-list">${indices.map(row).join('')}</div>
         ${pageControls(page, entries.length)}
         <div class="avm-form-actions">
             ${group ? '<button type="button" class="avm-btn" data-act="unpick-group">取消本组选中</button><button type="button" class="avm-btn is-primary" data-act="close-group">返回汇总</button>' : `<button type="button" class="avm-btn" data-act="pick-all" ${!s.picked.size && !s.defaults.length ? 'disabled' : ''}>${s.picked.size ? '取消全部' : '选中新项'}</button>`}
-            ${group ? '' : '<span class="avm-hint avm-hide-sm">已有的配置只会补全缺的信息，不会重复创建</span>'}
+            ${group ? '' : '<span class="avm-hint avm-hide-sm">已保存的配置只补缺少的信息</span>'}
             <span class="avm-flex"></span>
             <button type="button" class="avm-btn is-primary" data-act="do-import" ${group ? 'hidden' : ''} ${s.picked.size ? '' : 'disabled'}>
                 <i class="fa-solid fa-file-import"></i>导入 ${s.picked.size} 项
@@ -435,7 +445,7 @@ function settingsView() {
                     <button type="button" class="avm-btn" data-act="export-backup" ${backupBusy || !store.profiles.length ? 'disabled' : ''}><i class="fa-solid fa-download"></i>导出备份</button>
                     <button type="button" class="avm-btn" data-act="restore-backup" ${backupBusy ? 'disabled' : ''}><i class="fa-solid fa-file-arrow-up"></i>从文件恢复</button>
                 </div>
-                <small>备份文件含所有密钥原文和备注，请私下保管。恢复时合并到当前列表，跳过相同配置。</small>
+                <small>备份里能直接看到密钥和备注，请勿分享。恢复时只添加不重复的配置，已有配置会保留。</small>
                 <div role="status">${backupMessage ? `<small>${esc(backupMessage)}</small>` : ''}</div>
                 ${backupSkipped.length ? `<details><summary>查看未备份的 ${backupSkipped.length} 项</summary><ul>${backupSkipped.map(n => `<li>${esc(n)}</li>`).join('')}</ul></details>` : ''}
             </fieldset>
@@ -447,47 +457,52 @@ function settingsView() {
                         <span><i class="fa-solid fa-${icon}" aria-hidden="true"></i>${label}</span>
                     </label>`).join('')}
                 </div>
-                <small>日间和夜间使用不透明底色。跟随酒馆时使用当前美化配色。</small>
+                <small>想用酒馆的配色，选「跟随酒馆」。背景太透、看不清字时，选「日间」或「夜间」。</small>
             </fieldset>
             <label class="avm-switch-row">
-                <span><b>切换预设时保留 API</b><small>${presetProtection.supported
-                    ? '保留当前接口、地址、密钥和模型，提示词与采样参数仍随聊天补全预设切换。手动切换 API 不受影响；与酒馆的「将预设绑定到 API 连接」开关同步，勾选方向相反'
-                    : '当前酒馆未提供预设与 API 连接的绑定开关，此功能暂不可用'}</small></span>
+                <span><b>换聊天预设时不换模型和密钥</b><small>${presetProtection.supported
+                    ? '提示词和生成参数跟着预设换，连接不变。开启后，酒馆会关闭「将预设绑定到 API 连接」。'
+                    : '你的酒馆不支持把聊天预设和连接分开设置。'}</small></span>
                 <input type="checkbox" class="avm-switch" data-role="preset-api-protection" ${presetProtection.enabled ? 'checked' : ''} ${presetProtection.supported ? '' : 'disabled'}>
             </label>
-            ${row('pinActive', '正在使用的配置置顶', '搜索和标签筛选仍然生效。自定义排序时保留手动顺序。')}
-            ${row('pill', '输入框旁的钥匙按钮', '点进 API 地址或密钥框时，在框边上显示一个小钥匙，点开就能选配置')}
-            ${row('autoFillBound', '自动填入已绑定的配置', '框是空的、之前在这里用过某个配置时，一点进去就自动填好')}
-            ${row('capture', '发现新密钥时提示保存', '酒馆新增密钥或反向代理预设、插件保存可识别的 API 配置、手动填写新密钥时，弹窗询问是否新增。开启自动导入会跳过弹窗。')}
-            ${row('autoImport', '自动导入新密钥', '开启后直接收录可识别的新配置，跳过保存弹窗。启动时也会检查已有配置，曾从管理器删除的记录会跳过。')}
-            ${row('autoSync', '改动自动同步回去', '保存改动时更新酒馆和扩展。主动切换密钥时，已绑定插件始终跟随。')}
-            ${row('autoConnect', '启动后自动连接 API', '重新进入酒馆后，如果没有连上，自动按一次上次成功连接时的「连接」按钮（只在接口和来源没变时，最多试 3 次）')}
+            ${o.pill === false ? row('pill','恢复输入框旁的小钥匙','你之前关闭了这个入口。打开后可点小钥匙选配置。') : ''}
+            ${row('autoFillBound', '记住上次选的密钥', '点空白的地址或密钥框，自动填入上次在这里选的配置。已有内容不会被覆盖。')}
+            <fieldset class="avm-theme-settings avm-discovery">
+                <legend>发现新密钥怎么办？</legend>
+                <div class="avm-theme-choices">
+                    ${[['ask','先问我'],['auto','自动保存'],['manual','不自动保存']].map(([mode,label]) => `<label class="avm-theme-choice">
+                        <input type="radio" name="avm-discovery" data-role="discovery" value="${mode}" ${mode === (o.autoImport ? 'auto' : o.capture ? 'ask' : 'manual') ? 'checked' : ''}>
+                        <span>${label}</span>
+                    </label>`).join('')}
+                </div>
+                <small>${o.autoImport ? '发现新配置就直接保存。打开酒馆时也会扫描，跳过疑似重复和你删过的配置。' : o.capture ? '发现新密钥时先弹窗，你同意后才会保存。' : '不会弹窗或自动保存。需要导入时，点首页搜索框右边的放大镜手动扫描。'}</small>
+            </fieldset>
+            ${o.autoSync === false ? row('autoSync','修改密钥时同步更新','目前保存修改只改管理器，手动换密钥时插件仍会跟着换。开启后，保存修改也会更新酒馆和插件。') : ''}
+            ${row('autoConnect', '打开酒馆时自动重连', '打开酒馆后如果还没连上，就用上次的接口重试，最多 3 次。换了接口类型或服务商就跳过。')}
             <div class="avm-switch-row">
-                <span><b>清理酒馆里重复的密钥</b><small>每组保留一份，优先保留正在用的密钥。「仅保存模型」引用的记录也会保留。只有酒馆允许读取密钥原文时才能比对。</small></span>
+                <span><b>查找酒馆里重复的密钥</b><small>只检查酒馆里存了多份的密钥。你确认后才会删除，优先保留正在用的那份。只有尾号时无法比较。</small></span>
                 <button type="button" class="avm-btn" data-act="dedupe-st" ${dedupeJob ? 'disabled' : ''}>${dedupeJob
                     ? `<i class="fa-solid fa-spinner fa-spin"></i>${dedupeJob.done} / ${dedupeJob.total}`
                     : '<i class="fa-solid fa-broom"></i>检查'}</button>
             </div>
-            ${row('tagBar', '标签筛选栏', '在列表和填写弹窗的搜索框下面显示一排标签，点一下只看带这个标签的配置。标签在编辑配置的「标签」框里填，多个用逗号隔开')}
             <label class="avm-switch-row">
-                <span><b>悬浮钥匙按钮</b><small>点一下打开管理器，拖动后松手会贴边；贴到左、右边缘后继续向外拖，松手收成窄条。点窄条或向内拖可恢复按钮</small></span>
+                <span><b>显示悬浮钥匙</b><small>点一下打开管理器。拖到屏幕边缘再往外拖可收起，点窄条恢复。</small></span>
                 <input type="checkbox" class="avm-switch" data-opt="fab" ${fabEnabled() ? 'checked' : ''}>
             </label>
             <div class="avm-fab-size-row">
-                <label for="avm-fab-size"><b>悬浮按钮大小</b><output for="avm-fab-size" data-role="fab-size-value">${normalizeFabSize(o.fabSize)} px</output></label>
+                <label for="avm-fab-size"><b>悬浮钥匙大小</b><output for="avm-fab-size" data-role="fab-size-value">${normalizeFabSize(o.fabSize)} px</output></label>
                 <div class="avm-fab-size-control">
-                    <input id="avm-fab-size" type="range" min="36" max="80" step="2" value="${normalizeFabSize(o.fabSize)}" data-role="fab-size" aria-label="悬浮按钮大小">
+                    <input id="avm-fab-size" type="range" ${fabEnabled() ? "" : "disabled"} min="36" max="80" step="2" value="${normalizeFabSize(o.fabSize)}" data-role="fab-size" aria-label="悬浮按钮大小">
                     <span class="avm-fab-preview" data-role="fab-size-preview" style="--avm-fab-size:${normalizeFabSize(o.fabSize)}px" aria-hidden="true"><i class="fa-solid fa-key"></i></span>
                 </div>
             </div>
             <div class="avm-note"><i class="fa-regular fa-keyboard"></i><div>
                 ${isCompact() || isTouch()
-                    ? '<b>手机上</b>：点进插件的地址或密钥框，框边会出现钥匙按钮，点它从底部弹出配置列表；屏幕边上的悬浮钥匙可以拖动，点它打开通用钥匙API管理器。<br>'
-                    : '<b>Alt + K</b>：在输入框里按，打开快速选择；在别处按，打开通用钥匙API管理器。<br>'}
-                配置保存在酒馆的扩展设置里（settings.json），和酒馆本身的设置一起备份。
+                    ? '<b>找不到悬浮钥匙？</b> 在酒馆的扩展设置里找到「通用钥匙API管理器」，点「打开通用钥匙API管理器」。'
+                    : '<b>快捷键 Alt + K</b>　在地址或密钥框里按，直接选配置。在其他地方按，打开管理器。'}
             </div></div>
             ${updateSection()}
-            ${store.profiles.length ? `<fieldset class="avm-theme-settings"><legend>危险操作</legend><small>清空后无法撤销，建议先导出备份。</small><button type="button" class="avm-btn is-danger" data-act="clear-all" ${draft ? 'disabled title="请先处理编辑草稿"' : ''}>清空全部 ${store.profiles.length} 个配置</button></fieldset>` : ''}
+            ${store.profiles.length ? `<fieldset class="avm-theme-settings"><legend>危险操作</legend><small>只删除管理器里的配置和输入框绑定。酒馆和插件里的密钥会保留。清空后无法撤销，请先备份。</small><button type="button" class="avm-btn is-danger" data-act="clear-all" ${draft ? 'disabled title="请先处理编辑草稿"' : ''}>清空全部 ${store.profiles.length} 个配置</button></fieldset>` : ''}
         </div>`;
 }
 
@@ -496,18 +511,18 @@ function updateSection() {
     const s = updateState();
     const status = s.busy ? '正在检查…'
         : s.error ? `检查失败：${esc(s.error)}`
-            : s.deferred || !s.checked ? '尚未完成检查，点击「检查更新」重试'
+            : s.deferred || !s.checked ? '点「检查更新」查看有没有新版本'
                 : s.updatable ? `有新版本${s.remote ? ` ${esc(s.remote)}` : ''}` : '已是最新';
     return `<div class="avm-update">
         <div class="avm-update-head">
-            <span><b>版本 ${esc(s.local || '—')}</b><small>${status}</small></span>
+            <span><b>${s.local ? '版本 ' + esc(s.local) : '插件更新'}</b><small>${status}</small></span>
             ${s.updatable
                 ? '<button type="button" class="avm-btn is-primary" data-act="run-update"><i class="fa-solid fa-download"></i>更新</button>'
                 : '<button type="button" class="avm-btn" data-act="check-update"><i class="fa-solid fa-arrows-rotate"></i>检查更新</button>'}
             <button type="button" class="avm-btn" data-act="changelog"><i class="fa-solid fa-scroll"></i>更新日志</button>
         </div>
         <label class="avm-switch-row">
-            <span><b>接收大更新公告</b><small>有新版本时扩展设置抽屉标题旁显示 New!；只有大更新才会弹窗提示。会从 GitHub 读取版本和公告，不上传任何数据</small></span>
+            <span><b>有重要更新时弹窗提醒</b><small>关闭后仍会联网检查版本，发现更新时会在扩展设置里显示「New!」。</small></span>
             <input type="checkbox" class="avm-switch" data-opt="notices" ${store.options.notices !== false ? 'checked' : ''}>
         </label>
     </div>`;
@@ -520,8 +535,10 @@ export function render({ force = false } = {}) {
     fabRenderPending = false;
     const body = root.querySelector('.avm-body');
     // Background completion and reopening must not replace a live editor or IME input.
+    if (!force && view === 'keys' && body.querySelector('.avm-swap-list')) return;
     if (!force && ((view === 'edit' && body.querySelector('[data-role="editor"]')) || queryComposing)) return;
     updateTestAllBtn();
+    root.querySelector('[data-view-btn=settings]').hidden = view === 'cleanup' || view === 'keys';
     root.classList.toggle('avm-browse', view === 'list' && !selecting);
     // Keep the actual focused node attached. Restoring focus after innerHTML can restart Android IME.
     const toolbar = view === 'list' && body.querySelector('.avm-toolbar');
@@ -531,7 +548,7 @@ export function render({ force = false } = {}) {
         while (toolbar.nextSibling) toolbar.nextSibling.remove();
         toolbar.insertAdjacentHTML('afterend', results);
     } else {
-        body.innerHTML = { list: listView, edit: editView, import: importView, settings: settingsView }[view]();
+        body.innerHTML = { list: listView, edit: editView, cleanup: () => cleanupView(cleanup), keys: keyView, import: importView, settings: settingsView }[view]();
     }
     root.querySelectorAll('[data-view-btn]').forEach(b => b.classList.toggle('is-on', b.dataset.viewBtn === view));
 }
@@ -562,7 +579,7 @@ async function handleBackup(file) {
             backupSkipped = skipped;
             const count = backup.profiles.length;
             if (!count) {
-                backupMessage = '没有可导出的配置。请检查下列配置是否有地址或可读取的密钥原文。';
+                backupMessage = '没有可导出的配置。请检查下列配置是否有地址或可读取的完整密钥。';
                 return;
             }
             const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -605,6 +622,8 @@ function visitSettings() {
 }
 
 function back() {
+    if (view === 'keys') return exitKeyView();
+    if (view === 'cleanup') return go('list');
     if (modelSheetOpen()) return closeModelMenu();
     if (drawerOpen(root)) return closeKeys(root.querySelector('[data-role=editor]'));
     if (view === 'settings' && draft) {
@@ -648,6 +667,10 @@ function removeCards(ids) {
     offerUndo('已删除 ' + ids.length + ' 个配置', undo);
 }
 function go(next, id = null) {
+    if (view === 'cleanup') {
+        cleanup?.controller?.abort();
+        cleanup = null;
+    }
     dirty = false;
     closeModelMenu();
     if (next !== 'list') {
@@ -735,7 +758,7 @@ async function saveForm(form) {
     const metadataOnly = sameDestination && data.key === existing.key;
     if (existing && data.url === normalizeUrl(existing.url)) data.url = existing.url;
     if (existing && data.syncTarget !== routeFor(existing).slot) {
-        if (!data.key && existing.stRef) return toastr.warning('更换连接方式前，请先补填密钥原文', TITLE);
+        if (!data.key && existing.stRef) return toastr.warning('更换连接方式前，请先补填完整密钥', TITLE);
         Object.assign(data, { proxyRef: null, proxyMissing: false, stRef: null, stMissing: false, keyHint: '', syncedHash: '' });
         for (const row of data.keyRing) delete row.ref;
     }
@@ -782,9 +805,32 @@ async function saveForm(form) {
     await syncSaved(p, { isNew: !existing, keySwitch, keyOnly });
 }
 
-async function switchKey(select) {
-    const p = store.get(select.closest('[data-id]').dataset.id);
-    const index = Number(select.value);
+let keyChoice;
+function keyView() {
+    const {profile:p,ring} = keyChoice;
+    return `<div class="avm-subhead">
+        <button type="button" class="avm-icon-btn" data-act="back" aria-label="返回列表"><i class="fa-solid fa-arrow-left"></i></button>
+        <h3>切换密钥</h3><span class="avm-hint">共 ${ring.length} 把</span>
+    </div>
+    <div class="avm-key-context"><b>${esc(p.name)}</b><small>${esc(hostOf(p.url))}</small></div>
+    <div class="avm-hint">点一把密钥立即切换，使用这条配置的插件也会跟着换。地址和模型不变。</div>
+    ${ring.length > 5 ? '<label class="avm-search"><i class="fa-solid fa-magnifying-glass"></i><input data-role="quick-key-find" placeholder="搜备注、序号或尾号" autocomplete="off"></label>' : ''}
+    <div class="avm-swap-list">${ring.map((row,i) => `<button type="button" class="avm-swap-item" data-act="use-key" data-index="${i}" aria-pressed="${i===p.keyIndex}" ${i===p.keyIndex || !row.value?'disabled':''}>
+        <i class="fa-solid fa-key"></i><span><b>${esc(row.note || '密钥 '+(i+1))}</b><small>第 ${i+1} 把 · ${esc(keyTail(row.value))}</small></span>
+        ${i===p.keyIndex ? '<strong><i class="fa-solid fa-check"></i> 当前</strong>' : '<i class="fa-solid fa-chevron-right"></i>'}
+    </button>`).join('')}<small data-role="no-keys" hidden>没有匹配的密钥</small></div>`;
+}
+function exitKeyView() {
+    const {top,profile} = keyChoice;
+    keyChoice = null;
+    go('list');
+    root.querySelector('.avm-body').scrollTop = top;
+    root.querySelector('.avm-card[data-id="'+CSS.escape(profile.id)+'"] [data-act=choose-key]')?.focus({preventScroll:true});
+}
+async function switchKey(index) {
+    const {profile:p,ring} = keyChoice;
+    exitKeyView();
+    if (store.get(p.id)!==p || JSON.stringify(p.keyRing)!==JSON.stringify(ring)) return toastr.warning('密钥列表有变化，请重新选择。', TITLE);
     if (!p || selecting || switching.has(p.id) || p.keyIndex === index || !p.keyRing[index]?.value) return;
     switching.add(p.id);
     store.upsert({ id: p.id, ...keySelection(p, index) });
@@ -889,7 +935,7 @@ function cardModelButton(p, active) {
     const value = active ? st.currentModel() : p.model;
     return `<button type="button" class="avm-field avm-quick-model ${active ? 'is-live' : ''}" data-act="quick-model"
         ${switching.has(p.id) ? 'disabled' : ''} aria-haspopup="dialog" title="${esc(value || '选择模型')}">
-        <i class="fa-solid fa-cube"></i>${active ? '当前模型' : '预设模型'}
+        <i class="fa-solid fa-cube"></i>${active ? '当前模型' : '默认模型'}
         <span>${esc(value || '选择或填写模型')}</span><i class="fa-solid fa-chevron-down"></i>
     </button>`;
 }
@@ -902,7 +948,7 @@ function chooseCardModel(value) {
         || (active && (source !== ctx.chatCompletionSettings?.chat_completion_source || current !== st.currentModel()))) {
         closeModelMenu();
         render();
-        return toastr.warning('配置或连接已变化，请重新选择', TITLE);
+        return toastr.warning('配置或连接已变，请再选一次', TITLE);
     }
     const previous = profile.model;
     if (active && current !== model) {
@@ -1122,9 +1168,9 @@ function bindingsBlock(p) {
     };
     const rowsHtml = groupBindings(bindings).map(row).join('') + p.extRefs.map(refRow).join('');
     if (!rowsHtml) return '';
-    return `<div class="avm-label">已绑定的位置
+    return `<div class="avm-label">哪些插件在用这条配置
         <ul class="avm-bindings">${rowsHtml}</ul>
-        <span class="avm-hint">改了密钥后点「保存」：插件设置里的副本立即更新，插件输入框下次点进去时自动换成新的。插件窗口开着时，也可以点 <i class="fa-solid fa-rotate"></i> 马上同步。点 <i class="fa-solid fa-pen"></i> 可以给每一处改名、写备注。</span>
+        <span class="avm-hint">${store.options.autoSync ? '保存后，下面这些插件也会换用新密钥。' : '自动同步已关闭。主动切换密钥时，使用这条配置的插件仍会跟着换。'} 点旋转箭头可立即填写，点铅笔可改备注。</span>
     </div>`;
 }
 
@@ -1378,7 +1424,7 @@ async function onClick(e) {
             if (!p) return;
             const key = await resolveKey(p);
             if (key) return copy(key, '密钥');
-            return toastr.warning('酒馆只给了掩码，复制不了原文', TITLE);
+            return toastr.warning('酒馆隐藏了完整密钥，无法复制', TITLE);
         }
         case 'sync': {
             if (!p) return;
@@ -1394,6 +1440,12 @@ async function onClick(e) {
             }
             return;
         }
+        case 'choose-key':
+            if (!p || selecting || switching.has(p.id)) return;
+            keyChoice = {profile:p,ring:p.keyRing.map(r=>({...r})),top:root.querySelector('.avm-body').scrollTop};
+            go('keys');
+            return;
+        case 'use-key': return switchKey(Number(el.dataset.index));
         case 'open-keys':
             closeModelMenu();
             form.dataset.keyStamp = hashKey(selectedInput(form).value.trim());
@@ -1401,7 +1453,7 @@ async function onClick(e) {
         case 'done-keys':
             if (closeKeys(form, true)) {
                 if (form.dataset.keyStamp !== hashKey(selectedInput(form).value.trim())) invalidateEditorTest();
-                toastr.info('已应用到表单，点击保存后才会生效。', TITLE);
+                toastr.info('密钥还没保存，点编辑页的「保存」后生效。', TITLE);
             }
             return;
         case 'cancel-keys': return closeKeys(form);
@@ -1409,7 +1461,7 @@ async function onClick(e) {
         case 'remove-key': return removeKey(form, el);
         case 'toggle-key': {
             const input = el.closest('.avm-key-row').querySelector('[name=key]');
-            if (!input.value && el.parentElement.querySelector('[data-act=reveal]')) return toastr.warning('只有酒馆掩码，点解锁按钮尝试读取原文', TITLE);
+            if (!input.value && el.parentElement.querySelector('[data-act=reveal]')) return toastr.warning('酒馆只显示了密钥尾号。点解锁图标，试试能否读取完整密钥。', TITLE);
             const show = input.type === 'password';
             input.type = show ? 'text' : 'password';
             if (show) {
@@ -1432,9 +1484,9 @@ async function onClick(e) {
                 el.closest('.avm-key-row').querySelector('[name=key]').value = key;
                 el.closest('.avm-key-row').querySelector('.avm-key-tail').textContent = keyTail(key);
                 invalidateEditorTest();
-                toastr.success('已从酒馆读到密钥原文', TITLE, { timeOut: 1500 });
+                toastr.success('已从酒馆读到完整密钥', TITLE, { timeOut: 1500 });
             } else {
-                toastr.warning('酒馆不允许读取原文（config.yaml 里的 allowKeysExposure 是关的）', TITLE);
+                toastr.warning('酒馆不允许读取完整密钥。你可以在这里手动填入。', TITLE);
             }
             return;
         }
@@ -1560,7 +1612,7 @@ async function onClick(e) {
             try {
                 const { canView, groups } = await st.duplicates();
                 if (!canView) {
-                    toastr.warning('酒馆隐藏了密钥原文，仅凭尾号无法判断是否重复，未删除任何记录。', TITLE, { timeOut: 7000 });
+                    toastr.warning('酒馆隐藏了完整密钥，仅凭尾号无法判断是否重复，未删除任何记录。', TITLE, { timeOut: 7000 });
                     return;
                 }
                 // A model target may still need a specific copy. Keep its ID intact.
@@ -1632,6 +1684,62 @@ async function onClick(e) {
             for (const id of ids) all ? selected.delete(id) : selected.add(id);
             return render();
         }
+        case 'delete-every': {
+            if (query || activeTag() || !selecting) return;
+            const ids = store.profiles.map(x=>x.id);
+            if (!window.confirm('确定删除管理器里全部 ' + ids.length + ' 条配置？包括所有页面的地址、密钥和输入框绑定。酒馆和其他插件中保存的内容不变。')) return;
+            removeCards(ids);
+            selected.clear();
+            selecting = false;
+            return render();
+        }
+        case 'clean-start': {
+            if (!selecting || testingAll) return;
+            const list = shownProfiles().filter(x => !selected.size || selected.has(x.id));
+            if (!list.length) return toastr.info('当前筛选结果里没有已勾选的配置。', TITLE);
+            if (list.some(x=>testing.has(x.id)||switching.has(x.id))) return toastr.info('请等测试或切换完成。', TITLE);
+            const job = prepareCleanup(list);
+            if (!job.total) return toastr.info('没有可测试的密钥。只显示尾号的酒馆密钥会跳过。', TITLE);
+            if (!window.confirm((selected.size ? '只测当前筛选结果中勾选的' : '未勾选，将测试所有筛选结果，共') + list.length + ' 条配置，逐把测试 ' + job.total + ' 把密钥。每把只向对应接口请求模型列表。测试不会删除任何内容。继续吗？')) return;
+            clearUndo();
+            cleanup = job;
+            job.controller = new AbortController();
+            go('cleanup');
+            try {
+                await checkKeys(job, () => {
+                    const counter = root.querySelector('[data-role=clean-count]');
+                    if (counter && cleanup === job) counter.textContent = job.done+' / '+job.total;
+                });
+            } finally {
+                if (cleanup === job) {
+                    job.controller = null;
+                    job.changed ||= job.done !== job.total || !unchanged(job.groups);
+                    render();
+                }
+            }
+            return;
+        }
+        case 'clean-mode':
+            cleanup.mode = el.dataset.mode;
+            return render();
+        case 'clean-none':
+            for (const g of cleanup.groups) {
+                if (cleanup.mode==='whole') g.whole=false;
+                else g.rows.forEach(r=>r.picked=false);
+            }
+            return render();
+        case 'clean-apply': {
+            const groups = chosen(cleanup);
+            if (!groups.length) return;
+            const whole = cleanup.mode==='whole';
+            const n = groups.reduce((sum,g)=>sum+(whole ? g.rows.length : keyPlan(g).count),0);
+            const lines = groups.slice(0,6).map(g=>g.p.name + ' · ' + (whole ? '整条删除' : keyPlan(g).next));
+            if (!window.confirm((whole ? '确认连地址一起删除 '+groups.length+' 条配置、共 '+n+' 把密钥？' : '确认只删除 '+n+' 把密钥？所有地址保留。')+'\n'+lines.join('\n')+(groups.length>6?'\n…':'')+'\n只改管理器，不删除酒馆或其他插件里保存的数据。')) return;
+            if (!unchanged(groups)) { cleanup.changed=true; return render(); }
+            if (whole) removeCards(groups.map(g=>g.p.id));
+            else offerUndo('已移除 '+n+' 把密钥，地址已保留',dropKeys(groups));
+            return go('list');
+        }
         case 'delete-selected': {
             const picks = [...selected].map(id => store.get(id)).filter(Boolean);
             if (!picks.length) return;
@@ -1682,6 +1790,13 @@ async function onClick(e) {
 }
 
 function onInput(e) {
+    if (e.target.dataset.role === 'quick-key-find') {
+        const q = e.target.value.trim().toLowerCase();
+        const rows = [...root.querySelectorAll('.avm-swap-item')];
+        rows.forEach(r=>r.hidden=!r.textContent.toLowerCase().includes(q));
+        root.querySelector('[data-role=no-keys]').hidden=rows.some(r=>!r.hidden);
+        return;
+    }
     if (e.target.dataset.role === 'filter-keys') return filterKeys(e.target.form);
     if (drawerOpen(root)) {
         if (e.target.name === 'key') e.target.parentElement.querySelector('.avm-key-tail').textContent = keyTail(e.target.value);
@@ -1727,7 +1842,28 @@ function onChange(e) {
         if (id) t.checked ? selected.add(id) : selected.delete(id);
         return render();
     }
+    if (t.dataset.clean !== undefined && cleanup && !cleanup.controller) {
+        const [i,j] = t.dataset.clean.split('-').map(Number);
+        const g = cleanup.groups[i];
+        if (j === undefined) g.whole = t.checked;
+        else if (g.rows[j].failed && !locked(g,g.rows[j])) g.rows[j].picked=t.checked;
+        return render();
+    }
+    if (t.dataset.role === 'discovery') {
+        if (!t.checked) return;
+        const focused = document.activeElement === t;
+        store.options.capture = t.value === 'ask';
+        store.setOption('autoImport', t.value === 'auto');
+        if (focused) root.querySelector('[name=avm-discovery]:checked')?.focus({preventScroll:true});
+        return;
+    }
     if (t.dataset.role === 'sort') {
+        if (t.value === 'pin') {
+            if (store.options.sort === 'custom') store.options.sort = 'recent';
+            store.setOption('pinActive', !store.options.pinActive);
+            return;
+        }
+        if (t.value === 'custom') store.options.pinActive = false;
         listPage = 0;
         store.setOption('sort', normalizeSort(t.value));
         return;
@@ -1743,7 +1879,7 @@ function onChange(e) {
         if (focused) root.querySelector('[data-role="fab-size"]')?.focus({ preventScroll: true });
         return;
     }
-    if (t.dataset.role === 'key-switch') return void switchKey(t);
+
     if (view === 'edit' && ['apiSource', 'syncTarget'].includes(t.name)) changeRoute(t.form, t.name === 'apiSource');
     if (view === 'edit' && ['url', 'key', 'activeKey', 'apiSource', 'syncTarget'].includes(t.name)) invalidateEditorTest();
     if (t.dataset.opt) store.setOption(t.dataset.opt, t.checked);
@@ -1908,6 +2044,7 @@ export function openPanel() {
 }
 
 export function closePanel() {
+    if (view === 'keys' || view === 'cleanup') return back();
     if (modelSheetOpen()) return closeModelMenu();
     if ((view === 'edit' && dirty && !drawerOpen(root)) || draft?.dirty) toastr.info('草稿保留在本页，重新打开可继续。刷新前请先保存。', TITLE);
     if (drawerOpen(root)) return closeKeys(root.querySelector('[data-role=editor]'));

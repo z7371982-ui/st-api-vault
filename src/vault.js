@@ -110,6 +110,8 @@ function normalizeKeys(p) {
     const keyRing = rows.map((r, i) => {
         const value = i === keyIndex && typeof p.key === 'string' ? str(p.key) : str(r?.value);
         const row = { value, note: str(r?.note) };
+        // Older versions only marked proxy additions with this default note.
+        if (value === r?.value && (r?.fromSync === true || (r?.fromSync == null && r?.note === '酒馆更新' && p.proxyRef))) row.fromSync = true;
         if (value && value === r?.value && r.ref?.id && typeof r.ref.key === 'string') row.ref = { key: r.ref.key, id: r.ref.id };
         if (i === keyIndex && value && p.stRef?.id && !p.stMissing && p.syncedHash === hashKey(value)) {
             row.ref = { key: p.stRef.key, id: p.stRef.id };

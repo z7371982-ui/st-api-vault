@@ -327,7 +327,7 @@ export async function fillProfile(profile, el = target?.el, { quiet = false, kee
     if (!values[kind]) {
         if (!quiet) {
             toastr.warning(kind === KIND.KEY
-                ? '这个配置只有酒馆里的掩码，读不到密钥原文。可在 config.yaml 打开 allowKeysExposure，或在配置里补上密钥。'
+                ? '酒馆隐藏了完整密钥。请先在管理器中编辑这条配置，填入密钥后再试。'
                 : '这个配置没有填写地址', TITLE);
         }
         return false;
@@ -781,13 +781,13 @@ function popRows(t) {
 
 /** The picker's tag filter, or '' when the tag bar is off or the tag no longer exists. */
 function activePopTag() {
-    return store.options.tagBar && tagList(store.profiles).includes(popTag) ? popTag : '';
+    return tagList(store.profiles).includes(popTag) ? popTag : '';
 }
 
 function renderPopList() {
     const t = currentTarget();
     if (!t || !pop) return closePop(false);
-    pop.querySelector('.avm-pop-tags').innerHTML = store.options.tagBar ? tagBarHtml(tagList(store.profiles), activePopTag(), 0) : '';
+    pop.querySelector('.avm-pop-tags').innerHTML = tagBarHtml(tagList(store.profiles), activePopTag(), 0);
     const { usable, unusable, boundId } = popRows(t);
     displayedUsable = usable;
     const total = usable.length + unusable.length;

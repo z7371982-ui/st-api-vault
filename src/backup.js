@@ -13,7 +13,7 @@ function portable(p) {
         proxyProtocol: p.proxyProtocol || '',
         apiMode: p.apiMode || 'cc', apiSource: p.apiSource || '',
         keyIndex: p.keyIndex || 0,
-        keyRing: (p.keyRing || [{ value: p.key }]).map(r => ({ value: r.value, note: r.note || '' })),
+        keyRing: (p.keyRing || [{ value: p.key }]).map(r => ({ value: r.value, note: r.note || '', ...(r.fromSync ? {fromSync:true} : {}) })),
         tags: [...p.tags], favModels: [...p.favModels],
     };
 }

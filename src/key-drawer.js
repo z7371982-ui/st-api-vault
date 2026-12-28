@@ -15,7 +15,7 @@ export function updateSummary(form) {
     const note = row.querySelector('[name=keyNote]').value.trim();
     const count = form.querySelectorAll('.avm-key-row').length;
     const name = note || '密钥 ' + (Array.from(row.parentElement.children).indexOf(row) + 1);
-    const label = input.value.trim() ? name + '  ·  ' + maskKey(input.value) : row.querySelector('[data-act=reveal]') ? '仅酒馆可用 · 原文已隐藏' : '点此填写密钥';
+    const label = input.value.trim() ? name + '  ·  ' + maskKey(input.value) : row.querySelector('[data-act=reveal]') ? '密钥由酒馆保管，无法显示原文' : '点此填写密钥';
     form.querySelector('[data-role=key-summary]').textContent = label;
     form.querySelector('[data-role=key-count]').textContent = '共 ' + count + ' 把';
 }

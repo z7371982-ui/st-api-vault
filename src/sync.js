@@ -638,7 +638,7 @@ async function reconcileProxies(snapshot) {
             if (match >= 0) p.keyIndex = match;
             else if (p.keyRing.length > 1) {
                 p.keyIndex = p.keyRing.length;
-                p.keyRing.push({ value: pr.password, note: '酒馆更新' });
+                p.keyRing.push({ value: pr.password, note: '酒馆更新', fromSync: true });
             } else p.keyRing[0] = { value: pr.password, note: p.keyRing[0].note };
             p.key = pr.password;
             p.proxyRef = { name: pr.name, hash };
