@@ -15,6 +15,7 @@ export function defaultSettings() {
             theme: 'light',
             pill: true,
             autoFillBound: false,
+            bindChatPreset: false,
             capture: true,
             // Off: nothing is imported behind the user's back; the "扫描" button lets them pick.
             autoImport: false,
@@ -134,6 +135,7 @@ export function createProfile(p = {}) {
         keyHint: str(p.keyHint),
         importRefs: stringRefs(p.importRefs),
         model: str(p.model),
+        chatPreset: typeof p.chatPreset === 'string' ? p.chatPreset : '',
         tags: Array.isArray(p.tags) ? [...new Set(p.tags.map(str).filter(Boolean))] : [],
         note: typeof p.note === 'string' ? p.note : '',
         stRef: p.stRef && typeof p.stRef.key === 'string' ? { key: p.stRef.key, id: p.stRef.id ?? null } : null,

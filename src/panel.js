@@ -9,6 +9,7 @@ import { store } from './store.js';
 import { makeBackup, readBackup, restoreBackup, MAX_BACKUP_BYTES } from './backup.js';
 import { st } from './st.js';
 import { modelUsesSecret } from './model-targets.js';
+import { applyChatPreset, boundPreset, presetField } from './chat-preset.js';
 import { presetProtection } from './preset.js';
 import { collectCandidates, importItems, syncToST, resolveKey, pushProfile, pushToExtensions, reconcile, isActiveInST, linkExtensionsFor } from './sync.js';
 import { probe } from './probe.js';
@@ -157,6 +158,7 @@ function pageControls(page, n) {
 
 // Filling happens at the field itself (the key button next to it), because a plugin's popup
 // usually covers this panel. The panel only explains how.
+let applyingConnection = false;
 const switching = new Set();
 function card(p, bindings) {
     const out = store.isOutOfSync(p);
@@ -164,8 +166,11 @@ function card(p, bindings) {
     const swap = selecting ? '' : keyPicker(p, switching.has(p.id));
     const keyText = maskKey(p.key) || (p.keyHint ? `${p.keyHint}` : '');
     const active = isActiveInST(p);
+    const preset = boundPreset(p, store.options.bindChatPreset);
+    const presetOnly = active && preset && ctx.chatCompletionSettings?.preset_settings_openai !== preset;
     const badges = [
         healthBadge(p),
+        preset ? `<span class="avm-badge avm-preset-badge" title="聊天预设：${esc(preset)}"><i class="fa-solid fa-book"></i>${esc(preset)}</span>` : '',
         active ? `<span class="avm-badge is-accent" title="${esc(activeTitle(p))}"><i class="fa-solid fa-bolt"></i>酒馆在用</span>` : '',
         p.proxyRef && !p.proxyMissing ? `<span class="avm-badge is-ok" title="${esc(`酒馆的反向代理预设「${p.proxyRef.name}」，在这里改了会同步回去`)}"><i class="fa-solid fa-route"></i>代理预设</span>` : '',
         p.proxyMissing ? '<span class="avm-badge is-warn" title="酒馆里这个代理预设已被删除"><i class="fa-solid fa-unlink"></i>预设已删除</span>' : '',
@@ -207,8 +212,8 @@ function card(p, bindings) {
         ${selecting ? "" : cardModelButton(p, active)}
         ${badges || p.tags.length ? `<div class="avm-card-meta">${badges}${p.tags.map(x => `<span class="avm-tag">#${esc(x)}</span>`).join('')}</div>` : ''}
         <div class="avm-card-actions">
-            <button type="button" class="avm-btn is-primary" data-act="sync" ${(p.key || (p.stRef && !p.stMissing) || (p.proxyRef && !p.proxyMissing)) && !active ? '' : 'disabled'} title="${active ? '酒馆已经在用这个配置' : '按此配置的「在酒馆里怎么用」设置启用'}">
-                <i class="fa-solid fa-plug"></i>${active ? '使用中' : '用于酒馆'}
+            <button type="button" class="avm-btn is-primary" data-act="sync" ${(p.key || (p.stRef && !p.stMissing) || (p.proxyRef && !p.proxyMissing)) && (!active || presetOnly) && !applyingConnection ? '' : 'disabled'} title="${presetOnly ? '切换到绑定的聊天预设' : active ? '酒馆已经在用这个配置' : '按此配置的「在酒馆里怎么用」设置启用'}">
+                <i class="fa-solid fa-plug"></i>${presetOnly ? '切换预设' : active ? '使用中' : '用于酒馆'}
             </button>
             <button type="button" class="avm-icon-btn" data-act="test" ${testing.has(p.id) ? 'disabled' : ''} title="测试连接并获取模型列表" aria-label="测试 ${esc(p.name)} 的连接">
                 <i class="fa-solid fa-stethoscope"></i>
@@ -351,6 +356,7 @@ function editView() {
                     <input name="tags" type="text" value="${esc(v.tags.join(', '))}" placeholder="主力, 翻译, 备用">
                 </label>
             </div>
+            ${v.apiMode === 'tc' ? '' : presetField(v.chatPreset || '', store.options.bindChatPreset)}
             <label class="avm-label">备注
                 <textarea name="note" rows="2" placeholder="额度、到期时间、用途……">${esc(v.note)}</textarea>
             </label>
@@ -465,6 +471,7 @@ function settingsView() {
                     : '你的酒馆不支持把聊天预设和连接分开设置。'}</small></span>
                 <input type="checkbox" class="avm-switch" data-role="preset-api-protection" ${presetProtection.enabled ? 'checked' : ''} ${presetProtection.supported ? '' : 'disabled'}>
             </label>
+            ${row('bindChatPreset', '绑定预设', '在每条配置里选好聊天预设，点「用于酒馆」时一起切换。关闭后保留绑定。')}
             ${o.pill === false ? row('pill','恢复输入框旁的小钥匙','你之前关闭了这个入口。打开后可点小钥匙选配置。') : ''}
             ${row('autoFillBound', '记住上次选的密钥', '点空白的地址或密钥框，自动填入上次在这里选的配置。已有内容不会被覆盖。')}
             <fieldset class="avm-theme-settings avm-discovery">
@@ -632,6 +639,8 @@ function back() {
         view = 'edit';
         ({ editId, draftFavs, dirty, probeState } = draft);
         body.replaceChildren(...draft.nodes);
+        const field = body.querySelector('.avm-preset-field');
+        if (field) field.hidden = !store.options.bindChatPreset;
         body.scrollTop = draft.top;
         draft = null;
         root.querySelector('[data-view-btn=settings]').classList.remove('is-on');
@@ -736,6 +745,7 @@ function readForm(form) {
         apiMode: form.elements.apiMode.value,
         apiSource: source.startsWith('slot:') ? '' : source,
         model: get('model'),
+        chatPreset: store.options.bindChatPreset && f.has('chatPreset') ? f.get('chatPreset') : saved?.chatPreset || '',
         tags: parseTags(get('tags')),
         note: String(f.get('note') || ''),
         syncTarget: target,
@@ -1428,15 +1438,29 @@ async function onClick(e) {
             return toastr.warning('酒馆隐藏了完整密钥，无法复制', TITLE);
         }
         case 'sync': {
-            if (!p) return;
+            if (!p || applyingConnection) return;
+            const name = boundPreset(p, store.options.bindChatPreset);
+            const onlyPreset = !!name && isActiveInST(p);
+            applyingConnection = true;
             el.disabled = true;
             try {
-                const slot = await syncToST(p);
+                const slot = onlyPreset ? '' : await syncToST(p);
+                if (name && store.get(p.id) === p && boundPreset(p, store.options.bindChatPreset) === name) {
+                    try {
+                        await applyChatPreset(ctx, name);
+                    } catch (err) {
+                        toastr.warning((onlyPreset ? '' : 'API 已切换，预设未切换。') + esc(err.message || String(err)), TITLE);
+                        return;
+                    }
+                    toastr.success(onlyPreset ? `已切换到预设「${esc(name)}」` : `酒馆已使用「${esc(p.name)}」，聊天预设「${esc(name)}」`, TITLE);
+                    return;
+                }
                 const cur = store.get(p.id) || p;
                 toastr.success(`酒馆的「${esc(slot)}」现在使用「${esc(cur.name)}」${cur.model ? `，模型切到 ${esc(cur.model)}` : ''}`, TITLE);
             } catch (err) {
                 toastr.error(esc(err.message || String(err)), TITLE);
             } finally {
+                applyingConnection = false;
                 render();
             }
             return;
@@ -2069,6 +2093,10 @@ export function togglePanel() {
 
 export function initPanel(context) {
     ctx = context;
+    const presetEvent = context.eventTypes?.OAI_PRESET_CHANGED_AFTER;
+    if (presetEvent) context.eventSource?.on?.(presetEvent, () => {
+        if (store.options.bindChatPreset && !applyingConnection && view === 'list' && root?.isConnected) render();
+    });
     applyTheme();
     root = document.createElement('div');
     root.setAttribute('role', 'region');

@@ -15,6 +15,7 @@ function defaultSettings() {
       theme: "light",
       pill: true,
       autoFillBound: false,
+      bindChatPreset: false,
       capture: true,
       // Off: nothing is imported behind the user's back; the "扫描" button lets them pick.
       autoImport: false,
@@ -113,6 +114,7 @@ function createProfile(p = {}) {
     keyHint: str(p.keyHint),
     importRefs: stringRefs(p.importRefs),
     model: str(p.model),
+    chatPreset: typeof p.chatPreset === "string" ? p.chatPreset : "",
     tags: Array.isArray(p.tags) ? [...new Set(p.tags.map(str).filter(Boolean))] : [],
     note: typeof p.note === "string" ? p.note : "",
     stRef: p.stRef && typeof p.stRef.key === "string" ? { key: p.stRef.key, id: p.stRef.id ?? null } : null,
@@ -4512,6 +4514,7 @@ function portable(p) {
     url: p.url,
     key: p.key,
     model: p.model,
+    chatPreset: p.chatPreset || "",
     note: p.note,
     syncTarget: p.syncTarget || (!p.key || !p.url) && p.stRef?.key || "",
     proxyProtocol: p.proxyProtocol || "",
@@ -4566,10 +4569,10 @@ function readBackup(text2) {
   if (data.version !== 1) throw new Error("当前管理器不支持这个备份版本。");
   if (!Array.isArray(data.profiles) || !data.profiles.length) throw new Error("备份里没有配置。");
   return data.profiles.map((row, i) => {
-    if (!row || !textFields.every((k) => typeof row[k] === "string") || !listFields.every((k) => Array.isArray(row[k]) && row[k].every((v) => typeof v === "string")) || row.keyRing !== void 0 && (!Array.isArray(row.keyRing) || !Number.isInteger(row.keyIndex) || row.keyRing[row.keyIndex]?.value !== row.key || row.keyRing.some((k) => typeof k?.value !== "string" || typeof k.note !== "string" || row.keyRing.length > 1 && !k.value.trim())) || !(row.url.trim() || row.key.trim())) {
+    if (!row || row.chatPreset !== void 0 && typeof row.chatPreset !== "string" || !textFields.every((k) => typeof row[k] === "string") || !listFields.every((k) => Array.isArray(row[k]) && row[k].every((v) => typeof v === "string")) || row.keyRing !== void 0 && (!Array.isArray(row.keyRing) || !Number.isInteger(row.keyIndex) || row.keyRing[row.keyIndex]?.value !== row.key || row.keyRing.some((k) => typeof k?.value !== "string" || typeof k.note !== "string" || row.keyRing.length > 1 && !k.value.trim())) || !(row.url.trim() || row.key.trim())) {
       throw new Error(`第 ${i + 1} 项配置不完整，已取消恢复。`);
     }
-    return portable(createProfile(Object.fromEntries([...textFields, ...listFields, "proxyProtocol", "apiMode", "apiSource", "keyIndex", "keyRing"].map((k) => [k, row[k]]))));
+    return portable(createProfile(Object.fromEntries([...textFields, ...listFields, "chatPreset", "proxyProtocol", "apiMode", "apiSource", "keyIndex", "keyRing"].map((k) => [k, row[k]]))));
   });
 }
 function restoreBackup(rows, store2) {
@@ -4586,6 +4589,46 @@ function restoreBackup(rows, store2) {
     store2.save();
   }
   return { added: additions.length, duplicates: rows.length - additions.length };
+}
+
+// src/chat-preset.js
+function boundPreset(profile, enabled) {
+  return enabled && profile.apiMode !== "tc" ? profile.chatPreset || "" : "";
+}
+function presetField(name, enabled) {
+  const list = document.getElementById("settings_preset_openai");
+  const names = [...new Set(Array.from(list?.options || [], (o) => o.textContent).filter(Boolean))];
+  const missing = name && !names.includes(name);
+  return `<label class="avm-label avm-preset-field" ${enabled ? "" : "hidden"}>绑定聊天预设
+        <span class="avm-preset-menu"><select name="chatPreset">
+            <option value="">不切换预设</option>
+            ${missing ? `<option selected value="${esc(name)}">${esc(name)}（未找到）</option>` : ""}
+            ${names.map((n) => `<option value="${esc(n)}" ${n === name ? "selected" : ""}>${esc(n)}</option>`).join("")}
+        </select><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>
+        <small class="avm-hint">${!names.length ? "暂时读不到聊天预设，请等酒馆加载完成后再打开。" : "点「用于酒馆」时一起切换。只改模型或密钥时，预设不变。"}</small>
+    </label>`;
+}
+async function applyChatPreset(ctx11, name) {
+  if (!name) return;
+  const manager = ctx11.getPresetManager?.("openai");
+  const settings = ctx11.chatCompletionSettings;
+  if (!manager?.findPreset || !manager.selectPreset || !manager.getSelectedPresetName || typeof settings?.bind_preset_to_connection !== "boolean") {
+    throw new Error("当前酒馆不支持单独切换聊天预设。");
+  }
+  const value = manager.findPreset(name);
+  if (value == null) throw new Error(`找不到聊天预设「${name}」，请编辑配置重新选择。`);
+  if (manager.getSelectedPresetName() === name) return;
+  const original = settings.bind_preset_to_connection;
+  try {
+    settings.bind_preset_to_connection = false;
+    await manager.selectPreset(value);
+    if (manager.getSelectedPresetName() !== name) throw new Error("聊天预设未切换，请重新选择。");
+  } finally {
+    if (original) {
+      settings.bind_preset_to_connection = original;
+      ctx11.saveSettingsDebounced?.();
+    }
+  }
 }
 
 // src/preset.js
@@ -4639,6 +4682,14 @@ function initPresetProtection(context) {
 // notice.json
 var notice_default = {
   notices: [
+    {
+      id: "0.2.22",
+      version: "0.2.22",
+      date: "2026-12-29",
+      major: false,
+      title: "使用 API 时一起切换聊天预设",
+      content: "## 新增「绑定预设」\n- 在设置中打开「绑定预设」，再编辑一条 API 配置，选择「绑定聊天预设」并保存。这个开关默认关闭。\n- 点「用于酒馆」后，先切换 API，再应用这条配置的聊天预设。预设不会把刚选好的模型和密钥换掉。\n- 如果酒馆已在使用这条配置，点「切换预设」就能单独切回绑定的预设。\n- 选「不切换预设」可解除单条绑定。关闭总开关会保留已有选择。\n- 备份只保存预设名称。换设备后，酒馆里需要有同名的聊天预设。"
+    },
     {
       id: "0.2.21",
       version: "0.2.21",
@@ -4699,7 +4750,7 @@ var manifest_default = {
   js: "index.js",
   css: "style.css",
   author: "z7371982-ui",
-  version: "0.2.21",
+  version: "0.2.22",
   homePage: "https://github.com/z7371982-ui/st-api-vault",
   update_branch: "main"
 };
@@ -5124,6 +5175,7 @@ function pageControls(page2, n) {
         <span>${page2 + 1} / ${last + 1}</span>
         <button type="button" class="avm-btn" data-act="next-page" ${page2 < last ? "" : "disabled"}>下一页</button></nav>`;
 }
+var applyingConnection = false;
 var switching = /* @__PURE__ */ new Set();
 function card(p, bindings) {
   const out = store.isOutOfSync(p);
@@ -5131,8 +5183,11 @@ function card(p, bindings) {
   const swap = selecting ? "" : keyPicker(p, switching.has(p.id));
   const keyText = maskKey(p.key) || (p.keyHint ? `${p.keyHint}` : "");
   const active = isActiveInST(p);
+  const preset = boundPreset(p, store.options.bindChatPreset);
+  const presetOnly = active && preset && ctx9.chatCompletionSettings?.preset_settings_openai !== preset;
   const badges = [
     healthBadge(p),
+    preset ? `<span class="avm-badge avm-preset-badge" title="聊天预设：${esc(preset)}"><i class="fa-solid fa-book"></i>${esc(preset)}</span>` : "",
     active ? `<span class="avm-badge is-accent" title="${esc(activeTitle(p))}"><i class="fa-solid fa-bolt"></i>酒馆在用</span>` : "",
     p.proxyRef && !p.proxyMissing ? `<span class="avm-badge is-ok" title="${esc(`酒馆的反向代理预设「${p.proxyRef.name}」，在这里改了会同步回去`)}"><i class="fa-solid fa-route"></i>代理预设</span>` : "",
     p.proxyMissing ? '<span class="avm-badge is-warn" title="酒馆里这个代理预设已被删除"><i class="fa-solid fa-unlink"></i>预设已删除</span>' : "",
@@ -5171,8 +5226,8 @@ function card(p, bindings) {
         ${selecting ? "" : cardModelButton(p, active)}
         ${badges || p.tags.length ? `<div class="avm-card-meta">${badges}${p.tags.map((x) => `<span class="avm-tag">#${esc(x)}</span>`).join("")}</div>` : ""}
         <div class="avm-card-actions">
-            <button type="button" class="avm-btn is-primary" data-act="sync" ${(p.key || p.stRef && !p.stMissing || p.proxyRef && !p.proxyMissing) && !active ? "" : "disabled"} title="${active ? "酒馆已经在用这个配置" : "按此配置的「在酒馆里怎么用」设置启用"}">
-                <i class="fa-solid fa-plug"></i>${active ? "使用中" : "用于酒馆"}
+            <button type="button" class="avm-btn is-primary" data-act="sync" ${(p.key || p.stRef && !p.stMissing || p.proxyRef && !p.proxyMissing) && (!active || presetOnly) && !applyingConnection ? "" : "disabled"} title="${presetOnly ? "切换到绑定的聊天预设" : active ? "酒馆已经在用这个配置" : "按此配置的「在酒馆里怎么用」设置启用"}">
+                <i class="fa-solid fa-plug"></i>${presetOnly ? "切换预设" : active ? "使用中" : "用于酒馆"}
             </button>
             <button type="button" class="avm-icon-btn" data-act="test" ${testing.has(p.id) ? "disabled" : ""} title="测试连接并获取模型列表" aria-label="测试 ${esc(p.name)} 的连接">
                 <i class="fa-solid fa-stethoscope"></i>
@@ -5299,6 +5354,7 @@ function editView() {
                     <input name="tags" type="text" value="${esc(v.tags.join(", "))}" placeholder="主力, 翻译, 备用">
                 </label>
             </div>
+            ${v.apiMode === "tc" ? "" : presetField(v.chatPreset || "", store.options.bindChatPreset)}
             <label class="avm-label">备注
                 <textarea name="note" rows="2" placeholder="额度、到期时间、用途……">${esc(v.note)}</textarea>
             </label>
@@ -5404,6 +5460,7 @@ function settingsView() {
                 <span><b>换聊天预设时不换模型和密钥</b><small>${presetProtection.supported ? "提示词和生成参数跟着预设换，连接不变。开启后，酒馆会关闭「将预设绑定到 API 连接」。" : "你的酒馆不支持把聊天预设和连接分开设置。"}</small></span>
                 <input type="checkbox" class="avm-switch" data-role="preset-api-protection" ${presetProtection.enabled ? "checked" : ""} ${presetProtection.supported ? "" : "disabled"}>
             </label>
+            ${row("bindChatPreset", "绑定预设", "在每条配置里选好聊天预设，点「用于酒馆」时一起切换。关闭后保留绑定。")}
             ${o.pill === false ? row("pill", "恢复输入框旁的小钥匙", "你之前关闭了这个入口。打开后可点小钥匙选配置。") : ""}
             ${row("autoFillBound", "记住上次选的密钥", "点空白的地址或密钥框，自动填入上次在这里选的配置。已有内容不会被覆盖。")}
             <fieldset class="avm-theme-settings avm-discovery">
@@ -5564,6 +5621,8 @@ function back() {
     view = "edit";
     ({ editId, draftFavs, dirty, probeState } = draft);
     body.replaceChildren(...draft.nodes);
+    const field = body.querySelector(".avm-preset-field");
+    if (field) field.hidden = !store.options.bindChatPreset;
     body.scrollTop = draft.top;
     draft = null;
     root.querySelector("[data-view-btn=settings]").classList.remove("is-on");
@@ -5680,6 +5739,7 @@ function readForm(form) {
     apiMode: form.elements.apiMode.value,
     apiSource: source.startsWith("slot:") ? "" : source,
     model: get("model"),
+    chatPreset: store.options.bindChatPreset && f.has("chatPreset") ? f.get("chatPreset") : saved?.chatPreset || "",
     tags: parseTags(get("tags")),
     note: String(f.get("note") || ""),
     syncTarget: target2,
@@ -6292,15 +6352,29 @@ async function onClick(e) {
       return toastr.warning("酒馆隐藏了完整密钥，无法复制", TITLE3);
     }
     case "sync": {
-      if (!p) return;
+      if (!p || applyingConnection) return;
+      const name = boundPreset(p, store.options.bindChatPreset);
+      const onlyPreset = !!name && isActiveInST(p);
+      applyingConnection = true;
       el.disabled = true;
       try {
-        const slot = await syncToST(p);
+        const slot = onlyPreset ? "" : await syncToST(p);
+        if (name && store.get(p.id) === p && boundPreset(p, store.options.bindChatPreset) === name) {
+          try {
+            await applyChatPreset(ctx9, name);
+          } catch (err) {
+            toastr.warning((onlyPreset ? "" : "API 已切换，预设未切换。") + esc(err.message || String(err)), TITLE3);
+            return;
+          }
+          toastr.success(onlyPreset ? `已切换到预设「${esc(name)}」` : `酒馆已使用「${esc(p.name)}」，聊天预设「${esc(name)}」`, TITLE3);
+          return;
+        }
         const cur = store.get(p.id) || p;
         toastr.success(`酒馆的「${esc(slot)}」现在使用「${esc(cur.name)}」${cur.model ? `，模型切到 ${esc(cur.model)}` : ""}`, TITLE3);
       } catch (err) {
         toastr.error(esc(err.message || String(err)), TITLE3);
       } finally {
+        applyingConnection = false;
         render2();
       }
       return;
@@ -6914,6 +6988,10 @@ function togglePanel() {
 }
 function initPanel(context) {
   ctx9 = context;
+  const presetEvent = context.eventTypes?.OAI_PRESET_CHANGED_AFTER;
+  if (presetEvent) context.eventSource?.on?.(presetEvent, () => {
+    if (store.options.bindChatPreset && !applyingConnection && view === "list" && root?.isConnected) render2();
+  });
   applyTheme();
   root = document.createElement("div");
   root.setAttribute("role", "region");

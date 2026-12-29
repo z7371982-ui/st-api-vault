@@ -2404,3 +2404,9 @@ dialog.avm-root.avm-panel-layer[open] {
 }
 /* Keep all row heights stable during selection and page jumps. */
 .avm-card.is-selecting { content-visibility: visible; }
+.avm-panel .avm-preset-field[hidden] { display: none !important; }
+.avm-panel .avm-preset-field select { min-width: 0; max-width: 100%; width: 100%; text-overflow: ellipsis; }
+.avm-panel .avm-preset-badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.avm-preset-menu { position:relative; display:block; width:100%; }
+.avm-panel .avm-preset-menu select { appearance:none; padding-right:32px; }
+.avm-preset-menu > i { position:absolute; right:12px; top:50%; transform:translateY(-50%); pointer-events:none; color:var(--avm-muted); font-size:12px; }

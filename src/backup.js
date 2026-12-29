@@ -8,7 +8,7 @@ const listFields = ['tags', 'favModels'];
 // Only user configuration travels between installations. Local IDs and field bindings do not.
 function portable(p) {
     return {
-        name: p.name, url: p.url, key: p.key, model: p.model, note: p.note,
+        name: p.name, url: p.url, key: p.key, model: p.model, chatPreset: p.chatPreset || '', note: p.note,
         syncTarget: p.syncTarget || ((!p.key || !p.url) && p.stRef?.key) || '',
         proxyProtocol: p.proxyProtocol || '',
         apiMode: p.apiMode || 'cc', apiSource: p.apiSource || '',
@@ -55,7 +55,7 @@ export function readBackup(text) {
     if (data.version !== 1) throw new Error('当前管理器不支持这个备份版本。');
     if (!Array.isArray(data.profiles) || !data.profiles.length) throw new Error('备份里没有配置。');
     return data.profiles.map((row, i) => {
-        if (!row || !textFields.every(k => typeof row[k] === 'string')
+        if (!row || (row.chatPreset !== undefined && typeof row.chatPreset !== "string") || !textFields.every(k => typeof row[k] === 'string')
             || !listFields.every(k => Array.isArray(row[k]) && row[k].every(v => typeof v === 'string'))
             || (row.keyRing !== undefined && (!Array.isArray(row.keyRing)
                 || !Number.isInteger(row.keyIndex) || row.keyRing[row.keyIndex]?.value !== row.key
@@ -64,7 +64,7 @@ export function readBackup(text) {
             || !(row.url.trim() || row.key.trim())) {
             throw new Error(`第 ${i + 1} 项配置不完整，已取消恢复。`);
         }
-        return portable(createProfile(Object.fromEntries([...textFields, ...listFields, 'proxyProtocol', 'apiMode', 'apiSource', 'keyIndex', 'keyRing'].map(k => [k, row[k]]))));
+        return portable(createProfile(Object.fromEntries([...textFields, ...listFields, 'chatPreset', 'proxyProtocol', 'apiMode', 'apiSource', 'keyIndex', 'keyRing'].map(k => [k, row[k]]))));
     });
 }
 
