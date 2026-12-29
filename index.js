@@ -4181,6 +4181,17 @@ function dropKeys(groups) {
     return true;
   };
 }
+function setCleanupSelection(job, checked, target2 = null) {
+  for (const g of job.groups) {
+    if (job.mode === "whole") {
+      if (allFailed(g) && (target2 === null || target2 === String(g.g))) g.whole = checked;
+      continue;
+    }
+    for (const r of g.rows) {
+      if (r.failed && !locked(g, r) && (target2 === null || target2 === g.g + "-" + r.i)) r.picked = checked;
+    }
+  }
+}
 function cleanupView(job) {
   const whole = job.mode === "whole";
   const picks = chosen(job);
@@ -4190,18 +4201,32 @@ function cleanupView(job) {
   if (job.controller) return header + `<p>正在逐把测试 <b data-role="clean-count">${job.done} / ${job.total}</b></p><button class="avm-btn" data-act="back">停止并返回</button>`;
   if (job.changed) return header + "<p>配置已变化。为防止误删，请返回重新测试。</p>";
   const rows = job.groups.filter((g) => whole ? allFailed(g) : g.rows.some((r) => r.failed));
-  const checkbox = (key, checked, disabled = false) => `<input type="checkbox" data-clean="${key}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}>`;
+  const possible = whole ? rows.length : rows.reduce((n, g) => n + g.rows.filter((r) => r.failed && !locked(g, r)).length, 0);
+  const choice = (id, checked, text2) => `<button type="button" class="avm-clean-choice" data-act="clean-pick" data-clean="${id}" aria-pressed="${checked}">
+        <i aria-hidden="true" class="${checked ? "fa-solid fa-square-check" : "avm-empty-box"}"></i><span>${text2}</span></button>`;
+  const group = (g) => {
+    const title = `<b>${esc(g.p.name)}</b><small>${esc(hostOf(g.p.url) || "未填地址")}</small>`;
+    const lines = g.rows.map((r) => {
+      const allowed = r.failed && !locked(g, r);
+      const text2 = `${r.i + 1} · ${esc(r.key.note || "密钥")} ${esc(maskKey(r.key.value))}${r.i === g.p.keyIndex ? "（当前）" : ""}
+                <small>${r.status}${!whole && r.failed && !allowed ? " · 正在关联使用，请先切换密钥再删" : !whole && !allowed ? " · 保留" : ""}</small>`;
+      if (whole) return `<span class="avm-clean-detail">${text2}</span>`;
+      return allowed ? choice(g.g + "-" + r.i, r.picked, text2) : `<div class="avm-clean-keep"><i class="fa-solid fa-lock" aria-hidden="true"></i><span>${text2}</span></div>`;
+    }).join("");
+    if (whole) return choice(g.g, g.whole, title + lines);
+    const plan = keyPlan(g);
+    return `<section class="avm-clean-group">${title}${lines}<small>删除后：${plan.count ? plan.next : "不变"}</small></section>`;
+  };
   return header + `<div class="avm-clean">
         <div class="avm-clean-tabs">${[["keys", "只删密钥"], ["whole", "连地址一起删"]].map(([v, l]) => `<button class="avm-btn ${job.mode === v ? "is-primary" : ""}" data-act="clean-mode" data-mode="${v}">${l}</button>`).join("")}</div>
-        <div class="avm-hint">已测 ${job.done} 把 · ${whole ? "只列出每把密钥都测试失败的配置，删除后地址和密钥都会移除。" : "保留地址。删掉最后一把后，可在原配置里添加新密钥。"}<br>默认只勾选${whole ? "每把密钥都验证失败（401）的配置" : "验证失败（401）的密钥"}。测试失败也可能是网络或权限问题。</div>
-        ${rows.map((g) => `<section class="avm-clean-group"><label>${whole ? checkbox(g.g, g.whole) : ""}<b>${esc(g.p.name)}</b></label>
-            <small>${esc(hostOf(g.p.url) || "未填地址")}</small>
-            ${g.rows.map((r) => `<label>${whole ? "" : checkbox(g.g + "-" + r.i, r.picked, !r.failed || locked(g, r))}
-                <span>${r.i + 1} · ${esc(r.key.note || "密钥")} ${esc(maskKey(r.key.value))}${r.i === g.p.keyIndex ? "（当前）" : ""}
-                <small>${r.status}${!whole && r.failed && locked(g, r) ? " · 已关联酒馆或插件，请先换一把再删" : ""}</small></span></label>`).join("")}
-            ${!whole && keyPlan(g).count ? "<small>删除后：" + keyPlan(g).next + "</small>" : ""}</section>`).join("") || "<p>没有符合条件的项目。</p>"}
+        <div class="avm-hint">已测 ${job.done} 把 · ${whole ? "点整张卡片选择。只列出所有密钥都测试失败的配置。删除后地址和密钥都会移除。" : "点密钥所在行选择，地址会保留。带锁的密钥不会删除。"}<br>默认只选${whole ? "所有密钥都验证失败（401）的配置" : "验证失败（401）的密钥"}。全选会包含限流、超时等其他失败项，请核对后再删。</div>
+        ${rows.map(group).join("") || "<p>没有符合条件的项目。</p>"}
         </div>
-        <div class="avm-batch-foot"><button class="avm-btn" data-act="clean-none">取消全选</button><button class="avm-btn is-confirm" data-act="clean-apply" ${count ? "" : "disabled"}>删除 ${count} ${unit}</button></div>`;
+        <div class="avm-batch-foot">
+            <button type="button" class="avm-btn" data-act="clean-all" ${count >= possible ? "disabled" : ""}>全选 ${possible}</button>
+            <button type="button" class="avm-btn" data-act="clean-none" ${count ? "" : "disabled"}>取消全选</button>
+            <button type="button" class="avm-btn is-confirm" data-act="clean-apply" ${count ? "" : "disabled"}>删除 ${count} ${unit}</button>
+        </div>`;
 }
 
 // src/credentials.js
@@ -5374,6 +5399,7 @@ async function handleBackup(file) {
         return;
       }
       const { added, duplicates } = restoreBackup(rows, store);
+      if (added) clearUndo();
       backupMessage = `已恢复 ${added} 项，跳过 ${duplicates} 项重复配置。`;
     } else {
       const { backup, skipped } = await makeBackup(store.profiles, st);
@@ -6468,19 +6494,28 @@ async function onClick(e) {
     case "clean-mode":
       cleanup2.mode = el.dataset.mode;
       return render2();
-    case "clean-none":
-      for (const g of cleanup2.groups) {
-        if (cleanup2.mode === "whole") g.whole = false;
-        else g.rows.forEach((r) => r.picked = false);
-      }
-      return render2();
+    case "clean-pick":
+    case "clean-all":
+    case "clean-none": {
+      if (!cleanup2 || cleanup2.controller || cleanup2.changed) return;
+      const single = el.dataset.act === "clean-pick";
+      setCleanupSelection(cleanup2, single ? el.getAttribute("aria-pressed") !== "true" : el.dataset.act === "clean-all", single ? el.dataset.clean : null);
+      const body = root.querySelector(".avm-body");
+      const top = body.scrollTop;
+      const keyboard = e.detail === 0;
+      render2();
+      body.scrollTop = top;
+      if (keyboard) body.querySelector(single ? '[data-clean="' + el.dataset.clean + '"]' : '[data-act="' + (el.dataset.act === "clean-all" ? "clean-none" : "clean-all") + '"]')?.focus({ preventScroll: true });
+      return;
+    }
     case "clean-apply": {
       const groups = chosen(cleanup2);
       if (!groups.length) return;
       const whole = cleanup2.mode === "whole";
       const n = groups.reduce((sum, g) => sum + (whole ? g.rows.length : keyPlan(g).count), 0);
       const lines = groups.slice(0, 6).map((g) => g.p.name + " · " + (whole ? "整条删除" : keyPlan(g).next));
-      if (!window.confirm((whole ? "确认连地址一起删除 " + groups.length + " 条配置、共 " + n + " 把密钥？" : "确认只删除 " + n + " 把密钥？所有地址保留。") + "\n" + lines.join("\n") + (groups.length > 6 ? "\n…" : "") + "\n只改管理器，不删除酒馆或其他插件里保存的数据。")) return;
+      const caution = groups.some((g) => g.rows.some((r) => r.failed && !r.denied && (whole || r.picked))) ? "注意：选中了可能只是限流、超时或无权限的密钥，稍后可能还能用。\n" : "";
+      if (!window.confirm(caution + (whole ? "确认连地址一起删除 " + groups.length + " 条配置、共 " + n + " 把密钥？" : "确认只删除 " + n + " 把密钥？所有地址保留。") + "\n" + lines.join("\n") + (groups.length > 6 ? "\n…" : "") + "\n只改管理器，不删除酒馆或其他插件里保存的数据。")) return;
       if (!unchanged(groups)) {
         cleanup2.changed = true;
         return render2();
@@ -6587,13 +6622,6 @@ function onChange2(e) {
   if (t.dataset.role === "select") {
     const id = t.closest("[data-id]")?.dataset.id;
     if (id) t.checked ? selected.add(id) : selected.delete(id);
-    return render2();
-  }
-  if (t.dataset.clean !== void 0 && cleanup2 && !cleanup2.controller) {
-    const [i, j] = t.dataset.clean.split("-").map(Number);
-    const g = cleanup2.groups[i];
-    if (j === void 0) g.whole = t.checked;
-    else if (g.rows[j].failed && !locked(g, g.rows[j])) g.rows[j].picked = t.checked;
     return render2();
   }
   if (t.dataset.role === "discovery") {

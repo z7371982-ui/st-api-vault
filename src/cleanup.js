@@ -77,6 +77,17 @@ export function dropKeys(groups) {
         return true;
     };
 }
+export function setCleanupSelection(job, checked, target = null) {
+    for (const g of job.groups) {
+        if (job.mode === 'whole') {
+            if (allFailed(g) && (target === null || target === String(g.g))) g.whole = checked;
+            continue;
+        }
+        for (const r of g.rows) {
+            if (r.failed && !locked(g,r) && (target === null || target === g.g+'-'+r.i)) r.picked = checked;
+        }
+    }
+}
 export function cleanupView(job) {
     const whole = job.mode === 'whole';
     const picks = chosen(job);
@@ -86,16 +97,30 @@ export function cleanupView(job) {
     if (job.controller) return header + `<p>正在逐把测试 <b data-role="clean-count">${job.done} / ${job.total}</b></p><button class="avm-btn" data-act="back">停止并返回</button>`;
     if (job.changed) return header + '<p>配置已变化。为防止误删，请返回重新测试。</p>';
     const rows = job.groups.filter(g=> whole ? allFailed(g) : g.rows.some(r=>r.failed));
-    const checkbox = (key,checked,disabled=false) => `<input type="checkbox" data-clean="${key}" ${checked?'checked':''} ${disabled?'disabled':''}>`;
+    const possible = whole ? rows.length : rows.reduce((n,g)=>n+g.rows.filter(r=>r.failed && !locked(g,r)).length,0);
+    const choice = (id, checked, text) => `<button type="button" class="avm-clean-choice" data-act="clean-pick" data-clean="${id}" aria-pressed="${checked}">
+        <i aria-hidden="true" class="${checked?'fa-solid fa-square-check':'avm-empty-box'}"></i><span>${text}</span></button>`;
+    const group = g => {
+        const title = `<b>${esc(g.p.name)}</b><small>${esc(hostOf(g.p.url) || '未填地址')}</small>`;
+        const lines = g.rows.map(r=>{
+            const allowed = r.failed && !locked(g,r);
+            const text = `${r.i+1} · ${esc(r.key.note || '密钥')} ${esc(maskKey(r.key.value))}${r.i===g.p.keyIndex?'（当前）':''}
+                <small>${r.status}${!whole && r.failed && !allowed?' · 正在关联使用，请先切换密钥再删':!whole && !allowed?' · 保留':''}</small>`;
+            if (whole) return `<span class="avm-clean-detail">${text}</span>`;
+            return allowed ? choice(g.g+'-'+r.i,r.picked,text) : `<div class="avm-clean-keep"><i class="fa-solid fa-lock" aria-hidden="true"></i><span>${text}</span></div>`;
+        }).join('');
+        if (whole) return choice(g.g,g.whole,title+lines);
+        const plan=keyPlan(g);
+        return `<section class="avm-clean-group">${title}${lines}<small>删除后：${plan.count?plan.next:'不变'}</small></section>`;
+    };
     return header + `<div class="avm-clean">
         <div class="avm-clean-tabs">${[['keys','只删密钥'],['whole','连地址一起删']].map(([v,l]) => `<button class="avm-btn ${job.mode===v?'is-primary':''}" data-act="clean-mode" data-mode="${v}">${l}</button>`).join('')}</div>
-        <div class="avm-hint">已测 ${job.done} 把 · ${whole?'只列出每把密钥都测试失败的配置，删除后地址和密钥都会移除。':'保留地址。删掉最后一把后，可在原配置里添加新密钥。'}<br>默认只勾选${whole?'每把密钥都验证失败（401）的配置':'验证失败（401）的密钥'}。测试失败也可能是网络或权限问题。</div>
-        ${rows.map(g=>`<section class="avm-clean-group"><label>${whole?checkbox(g.g,g.whole):''}<b>${esc(g.p.name)}</b></label>
-            <small>${esc(hostOf(g.p.url) || '未填地址')}</small>
-            ${g.rows.map(r=>`<label>${whole?'':checkbox(g.g+'-'+r.i,r.picked,!r.failed||locked(g,r))}
-                <span>${r.i+1} · ${esc(r.key.note || '密钥')} ${esc(maskKey(r.key.value))}${r.i===g.p.keyIndex?'（当前）':''}
-                <small>${r.status}${!whole && r.failed && locked(g,r)?' · 已关联酒馆或插件，请先换一把再删':''}</small></span></label>`).join('')}
-            ${!whole && keyPlan(g).count ? '<small>删除后：'+keyPlan(g).next+'</small>':''}</section>`).join('') || '<p>没有符合条件的项目。</p>'}
+        <div class="avm-hint">已测 ${job.done} 把 · ${whole?'点整张卡片选择。只列出所有密钥都测试失败的配置。删除后地址和密钥都会移除。':'点密钥所在行选择，地址会保留。带锁的密钥不会删除。'}<br>默认只选${whole?'所有密钥都验证失败（401）的配置':'验证失败（401）的密钥'}。全选会包含限流、超时等其他失败项，请核对后再删。</div>
+        ${rows.map(group).join('') || '<p>没有符合条件的项目。</p>'}
         </div>
-        <div class="avm-batch-foot"><button class="avm-btn" data-act="clean-none">取消全选</button><button class="avm-btn is-confirm" data-act="clean-apply" ${count?'':'disabled'}>删除 ${count} ${unit}</button></div>`;
+        <div class="avm-batch-foot">
+            <button type="button" class="avm-btn" data-act="clean-all" ${count>=possible?'disabled':''}>全选 ${possible}</button>
+            <button type="button" class="avm-btn" data-act="clean-none" ${count?'':'disabled'}>取消全选</button>
+            <button type="button" class="avm-btn is-confirm" data-act="clean-apply" ${count?'':'disabled'}>删除 ${count} ${unit}</button>
+        </div>`;
 }

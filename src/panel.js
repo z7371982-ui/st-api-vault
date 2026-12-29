@@ -1,4 +1,4 @@
-import { prepareCleanup, checkKeys, cleanupView, chosen, dropKeys, keyPlan, unchanged, locked } from './cleanup.js';
+import { prepareCleanup, checkKeys, cleanupView, chosen, dropKeys, keyPlan, unchanged, setCleanupSelection } from './cleanup.js';
 let cleanup = null;
 // The manager panel: a side dock that lists profiles, edits them, imports from SillyTavern
 // and always shows which field a click on "填入" would go to.
@@ -573,6 +573,7 @@ async function handleBackup(file) {
                 return;
             }
             const { added, duplicates } = restoreBackup(rows, store);
+            if (added) clearUndo();
             backupMessage = `已恢复 ${added} 项，跳过 ${duplicates} 项重复配置。`;
         } else {
             const { backup, skipped } = await makeBackup(store.profiles, st);
@@ -1722,19 +1723,29 @@ async function onClick(e) {
         case 'clean-mode':
             cleanup.mode = el.dataset.mode;
             return render();
-        case 'clean-none':
-            for (const g of cleanup.groups) {
-                if (cleanup.mode==='whole') g.whole=false;
-                else g.rows.forEach(r=>r.picked=false);
-            }
-            return render();
+        case 'clean-pick':
+        case 'clean-all':
+        case 'clean-none': {
+            if (!cleanup || cleanup.controller || cleanup.changed) return;
+            const single = el.dataset.act === 'clean-pick';
+            setCleanupSelection(cleanup, single ? el.getAttribute('aria-pressed') !== 'true' : el.dataset.act === 'clean-all', single ? el.dataset.clean : null);
+            const body = root.querySelector('.avm-body');
+            const top = body.scrollTop;
+            const keyboard = e.detail === 0;
+            render();
+            body.scrollTop = top;
+            if (keyboard) body.querySelector(single ? '[data-clean="'+el.dataset.clean+'"]' : '[data-act="'+(el.dataset.act==='clean-all'?'clean-none':'clean-all')+'"]')?.focus({preventScroll:true});
+            return;
+        }
         case 'clean-apply': {
             const groups = chosen(cleanup);
             if (!groups.length) return;
             const whole = cleanup.mode==='whole';
             const n = groups.reduce((sum,g)=>sum+(whole ? g.rows.length : keyPlan(g).count),0);
             const lines = groups.slice(0,6).map(g=>g.p.name + ' · ' + (whole ? '整条删除' : keyPlan(g).next));
-            if (!window.confirm((whole ? '确认连地址一起删除 '+groups.length+' 条配置、共 '+n+' 把密钥？' : '确认只删除 '+n+' 把密钥？所有地址保留。')+'\n'+lines.join('\n')+(groups.length>6?'\n…':'')+'\n只改管理器，不删除酒馆或其他插件里保存的数据。')) return;
+            const caution = groups.some(g=>g.rows.some(r=>r.failed && !r.denied && (whole || r.picked)))
+                ? '注意：选中了可能只是限流、超时或无权限的密钥，稍后可能还能用。\n' : '';
+            if (!window.confirm(caution + (whole ? '确认连地址一起删除 '+groups.length+' 条配置、共 '+n+' 把密钥？' : '确认只删除 '+n+' 把密钥？所有地址保留。')+'\n'+lines.join('\n')+(groups.length>6?'\n…':'')+'\n只改管理器，不删除酒馆或其他插件里保存的数据。')) return;
             if (!unchanged(groups)) { cleanup.changed=true; return render(); }
             if (whole) removeCards(groups.map(g=>g.p.id));
             else offerUndo('已移除 '+n+' 把密钥，地址已保留',dropKeys(groups));
@@ -1840,13 +1851,6 @@ function onChange(e) {
     if (t.dataset.role === 'select') {
         const id = t.closest('[data-id]')?.dataset.id;
         if (id) t.checked ? selected.add(id) : selected.delete(id);
-        return render();
-    }
-    if (t.dataset.clean !== undefined && cleanup && !cleanup.controller) {
-        const [i,j] = t.dataset.clean.split('-').map(Number);
-        const g = cleanup.groups[i];
-        if (j === undefined) g.whole = t.checked;
-        else if (g.rows[j].failed && !locked(g,g.rows[j])) g.rows[j].picked=t.checked;
         return render();
     }
     if (t.dataset.role === 'discovery') {

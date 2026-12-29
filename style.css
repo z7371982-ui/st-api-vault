@@ -2366,10 +2366,21 @@ dialog.avm-root.avm-panel-layer[open] {
 .avm-clean-tabs .avm-btn { flex:1 0 auto; padding:8px; font-size:14px; }
 .avm-clean { display:grid; gap:12px; min-width:0; flex:none; }
 .avm-clean-group { background:var(--avm-surface); border:1px solid var(--avm-line); border-radius:12px; padding:10px 14px; overflow-wrap:anywhere; }
-.avm-clean-group label { display:flex; align-items:center; gap:10px; padding:7px 0; }
-.avm-clean-group label+label,.avm-clean-group small+label { border-top:1px solid var(--avm-line); }
-.avm-clean-group small {display:block; color:var(--avm-muted); padding:3px 0; font-size:13px;}
-.avm-clean-group input { width:19px; height:19px; flex:none; accent-color:var(--avm-accent); }
+ .avm-panel .avm-clean-choice, .avm-clean-keep {
+    display:flex; gap:10px; align-items:center; width:100%; min-height:46px; height:auto;
+    box-sizing:border-box; margin:5px 0; padding:9px; color:var(--avm-fg); background:var(--avm-surface);
+    border:1px solid var(--avm-line); border-radius:10px; cursor:pointer;
+    text-align:left; font:inherit; line-height:1.4; white-space:normal; overflow-wrap:anywhere;
+}
+.avm-panel .avm-clean-choice[aria-pressed=true] {border-color:var(--avm-accent);background:var(--avm-accent-soft)}
+.avm-panel .avm-clean-choice > i,.avm-clean-keep > i {font-size:18px;color:var(--avm-accent);flex:none}
+.avm-panel .avm-clean-choice:focus-visible {outline:2px solid var(--avm-accent);outline-offset:1px}
+.avm-clean-keep {cursor:default;font-size:14px}
+.avm-clean-keep > i {color:var(--avm-muted);font-size:14px}
+.avm-clean small {display:block;color:var(--avm-muted);padding:2px 0;font-size:13px}
+.avm-clean-detail {display:block;border-top:1px solid var(--avm-line);padding-top:6px;margin-top:5px}
+.avm-clean-choice > span {min-width:0;flex:1}
+
 .avm-panel .avm-batch-foot .avm-btn.is-confirm:enabled {animation:none}
 
 .avm-panel .avm-field .avm-swap { color:var(--avm-accent); background:var(--avm-accent-soft); width:34px; height:32px; font-size:15px; }
@@ -2387,3 +2398,9 @@ dialog.avm-root.avm-panel-layer[open] {
     background:transparent; color:var(--avm-accent);
 }
 .avm-panel .avm-card-fields .avm-field .avm-swap:hover { background:var(--avm-accent-soft); }
+
+.avm-panel .avm-clean-choice > .avm-empty-box {
+    box-sizing:border-box; width:16px; height:16px; border:2px solid var(--avm-muted); border-radius:4px;
+}
+/* Keep all row heights stable during selection and page jumps. */
+.avm-card.is-selecting { content-visibility: visible; }
