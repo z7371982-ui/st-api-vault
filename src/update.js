@@ -4,6 +4,8 @@
 //   - Nothing at all after updating.
 // Automatic checks read public files from the confirmed install or bundled release source.
 // Failures stay quiet; manual checks discover the repository and report the reason.
+import bundledLog from '../notice.json' with { type: 'json' };
+import installedManifest from '../manifest.json' with { type: 'json' };
 import { store } from './store.js';
 import { extensionRoot } from './extension-path.js';
 import { compareVersions, normNotices, majorNoticeToPrompt, renderNotice, esc } from './vault.js';
@@ -21,7 +23,7 @@ const FOLDER = decodeURIComponent(extensionRoot.pathname.split('/').filter(Boole
 let ctx = null;
 let git = null;
 let gitLocal = ''; // installed version at the time ST's git endpoint was asked
-const state = { local: '', remote: '', updatable: false, notices: [], checked: false, deferred: false, error: '', busy: false, at: 0 };
+const state = { local: installedManifest.version, remote: '', updatable: false, notices: [], checked: false, deferred: false, error: '', busy: false, at: 0 };
 let running = null;
 let runningManual = false;
 let queuedManual = null;
@@ -346,8 +348,14 @@ export async function runUpdate() {
 
 /** Every announcement, newest first, for the settings page. */
 export async function showChangelog() {
-    const body = state.notices.length
-        ? state.notices.map(n => `<section class="avm-notice-item">
+    // Show bundled entries even before an update check or when GitHub is offline.
+    const entries = new Map(state.notices.map(n => [n.id, n]));
+    for (const n of normNotices(bundledLog)) {
+        if (n.version === installedManifest.version || !entries.has(n.id)) entries.set(n.id, n);
+    }
+    const notices = [...entries.values()].sort((a,b) => compareVersions(b.version, a.version));
+    const body = notices.length
+        ? notices.map(n => `<section class="avm-notice-item">
             <div class="avm-notice-title">${esc(n.title || n.version)} <small>${esc([n.version, n.date].filter(Boolean).join(' · '))}</small></div>
             <div class="avm-notice-body">${renderNotice(n.content)}</div>
         </section>`).join('')

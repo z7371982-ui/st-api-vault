@@ -1,4 +1,4 @@
-import { prepareCleanup, checkKeys, cleanupView, chosen, dropKeys, keyPlan, unchanged, setCleanupSelection } from './cleanup.js';
+import { prepareCleanup, checkKeys, cleanupView, chosen, dropKeys, keyPlan, unchanged, setCleanupSelection, linkNote } from './cleanup.js';
 let cleanup = null;
 // The manager panel: a side dock that lists profiles, edits them, imports from SillyTavern
 // and always shows which field a click on "填入" would go to.
@@ -1745,7 +1745,9 @@ async function onClick(e) {
             const lines = groups.slice(0,6).map(g=>g.p.name + ' · ' + (whole ? '整条删除' : keyPlan(g).next));
             const caution = groups.some(g=>g.rows.some(r=>r.failed && !r.denied && (whole || r.picked)))
                 ? '注意：选中了可能只是限流、超时或无权限的密钥，稍后可能还能用。\n' : '';
-            if (!window.confirm(caution + (whole ? '确认连地址一起删除 '+groups.length+' 条配置、共 '+n+' 把密钥？' : '确认只删除 '+n+' 把密钥？所有地址保留。')+'\n'+lines.join('\n')+(groups.length>6?'\n…':'')+'\n只改管理器，不删除酒馆或其他插件里保存的数据。')) return;
+            const linked = groups.some(g=>g.rows.some(r=>(whole || r.picked) && linkNote(g,r)))
+                ? '选中项有关联记录。只清除管理器中的对应关联，酒馆和插件里的密钥不会删除或切换。\n' : '';
+            if (!window.confirm(linked + caution + (whole ? '确认连地址一起删除 '+groups.length+' 条配置、共 '+n+' 把密钥？' : '确认只删除 '+n+' 把密钥？所有地址保留。')+'\n'+lines.join('\n')+(groups.length>6?'\n…':'')+'\n只改管理器，不删除酒馆或其他插件里保存的数据。')) return;
             if (!unchanged(groups)) { cleanup.changed=true; return render(); }
             if (whole) removeCards(groups.map(g=>g.p.id));
             else offerUndo('已移除 '+n+' 把密钥，地址已保留',dropKeys(groups));

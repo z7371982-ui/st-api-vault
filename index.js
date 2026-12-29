@@ -4115,9 +4115,16 @@ function prepareCleanup(profiles) {
 function unchanged(groups) {
   return groups.every(({ p, before }) => p === store.get(p.id) && snapshot(p) === before);
 }
-function locked(g, r) {
+function matchesKey(p, r, hash) {
+  return hash ? hash === hashKey(r.key.value) : r.i === p.keyIndex;
+}
+function linkNote(g, r) {
   const p = g.p;
-  return r.i === p.keyIndex && !!(p.stRef || p.proxyRef || p.extRefs.length || Object.values(store.settings.bindings).some((b) => b.profileId === p.id));
+  const notes = [];
+  if (r.key.ref || r.i === p.keyIndex && (p.stRef || p.proxyRef)) notes.push("酒馆");
+  if (p.extRefs.some((e) => matchesKey(p, r, e.hash))) notes.push("插件");
+  if (Object.values(store.settings.bindings).some((b) => b?.profileId === p.id && b.kind !== "url" && matchesKey(p, r, b.valueHash))) notes.push("密钥框");
+  return notes.length ? "有" + notes.join("、") + "关联记录" : "";
 }
 var allFailed = (g) => g.rows.length && g.rows.every((r) => r.failed);
 async function checkKeys(job, tick) {
@@ -4139,20 +4146,20 @@ async function checkKeys(job, tick) {
         r.failed = true;
         r.denied = e.status === 401;
         r.status = r.denied ? "密钥验证失败（401）" : e.status === 403 ? "没有访问权限（403）" : e.status === 429 ? "请求太频繁（429）" : e.status ? "请求失败 " + e.status : e.message?.includes("超时") ? "连接超时" : "未能获取模型";
-        r.picked = r.denied && !locked(g, r);
+        r.picked = r.denied && !linkNote(g, r);
       }
       job.done++;
       tick(job);
     }
-    g.whole = g.rows.every((r) => r.denied);
+    g.whole = g.rows.every((r) => r.denied && !linkNote(g, r));
   }
 }
 function chosen(job) {
-  return job.groups.filter((g) => job.mode === "whole" ? allFailed(g) && g.whole : g.rows.some((r) => r.failed && r.picked && !locked(g, r)));
+  return job.groups.filter((g) => job.mode === "whole" ? allFailed(g) && g.whole : g.rows.some((r) => r.failed && r.picked));
 }
 function keyPlan(g) {
   const { p, rows } = g;
-  const keep = rows.filter((r) => !(r.failed && r.picked && !locked(g, r)));
+  const keep = rows.filter((r) => !(r.failed && r.picked));
   const current2 = keep.find((r) => r.i === p.keyIndex) || keep.find((r) => !r.failed) || keep[0];
   const keyRing = keep.length ? keep.map((r) => r.key) : [{ value: "", note: "" }];
   const keyIndex = current2 ? keep.indexOf(current2) : 0;
@@ -4166,17 +4173,38 @@ function keyPlan(g) {
   };
 }
 function dropKeys(groups) {
+  const settings = store.settings;
   const old = groups.map((g) => ({ p: g.p, data: { ...g.p } }));
+  const detached = [];
+  const suppressed = /* @__PURE__ */ new Set();
   store.batch(() => {
     for (const g of groups) {
+      const { p } = g;
       const { count, next: next2, ...patch } = keyPlan(g);
+      const removed = g.rows.filter((r) => r.failed && r.picked && !patch.keyRing.some((k) => k.value === r.key.value));
+      const lost = (hash) => removed.some((r) => matchesKey(p, r, hash));
+      if (lost(null)) Object.assign(patch, { stRef: null, stMissing: false, stLabel: "", keyHint: "", syncedHash: "", proxyRef: null, proxyMissing: false });
+      patch.extRefs = p.extRefs.filter((e) => !lost(e.hash));
+      for (const [fp, b] of Object.entries(settings.bindings)) {
+        if (b?.profileId !== p.id || b.kind === "url" || !lost(b.valueHash)) continue;
+        detached.push([fp, b]);
+        delete settings.bindings[fp];
+      }
+      const before = profileImportRefs(p);
       store.upsert(patch);
+      const keep = profileImportRefs({ ...p, importRefs: [] });
+      for (const ref of before) {
+        if (!keep.has(ref) && !settings.removedRefs.includes(ref) && (lost(null) || removed.some((r) => r.key.ref && ref === r.key.ref.key + ":" + r.key.ref.id))) suppressed.add(ref);
+      }
     }
+    settings.removedRefs.push(...suppressed);
   });
   const after = old.map(({ p }) => ({ p, before: snapshot(p) }));
   return () => {
-    if (!unchanged(after)) return false;
+    if (settings !== store.settings || !unchanged(after) || detached.some(([fp]) => settings.bindings[fp])) return false;
     old.forEach(({ p, data }) => Object.assign(p, data));
+    for (const [fp, b] of detached) settings.bindings[fp] = b;
+    settings.removedRefs = settings.removedRefs.filter((ref) => !suppressed.has(ref));
     store.save();
     return true;
   };
@@ -4188,7 +4216,7 @@ function setCleanupSelection(job, checked, target2 = null) {
       continue;
     }
     for (const r of g.rows) {
-      if (r.failed && !locked(g, r) && (target2 === null || target2 === g.g + "-" + r.i)) r.picked = checked;
+      if (r.failed && (target2 === null || target2 === g.g + "-" + r.i)) r.picked = checked;
     }
   }
 }
@@ -4201,15 +4229,15 @@ function cleanupView(job) {
   if (job.controller) return header + `<p>正在逐把测试 <b data-role="clean-count">${job.done} / ${job.total}</b></p><button class="avm-btn" data-act="back">停止并返回</button>`;
   if (job.changed) return header + "<p>配置已变化。为防止误删，请返回重新测试。</p>";
   const rows = job.groups.filter((g) => whole ? allFailed(g) : g.rows.some((r) => r.failed));
-  const possible = whole ? rows.length : rows.reduce((n, g) => n + g.rows.filter((r) => r.failed && !locked(g, r)).length, 0);
+  const possible = whole ? rows.length : rows.reduce((n, g) => n + g.rows.filter((r) => r.failed).length, 0);
   const choice = (id, checked, text2) => `<button type="button" class="avm-clean-choice" data-act="clean-pick" data-clean="${id}" aria-pressed="${checked}">
         <i aria-hidden="true" class="${checked ? "fa-solid fa-square-check" : "avm-empty-box"}"></i><span>${text2}</span></button>`;
   const group = (g) => {
     const title = `<b>${esc(g.p.name)}</b><small>${esc(hostOf(g.p.url) || "未填地址")}</small>`;
     const lines = g.rows.map((r) => {
-      const allowed = r.failed && !locked(g, r);
-      const text2 = `${r.i + 1} · ${esc(r.key.note || "密钥")} ${esc(maskKey(r.key.value))}${r.i === g.p.keyIndex ? "（当前）" : ""}
-                <small>${r.status}${!whole && r.failed && !allowed ? " · 正在关联使用，请先切换密钥再删" : !whole && !allowed ? " · 保留" : ""}</small>`;
+      const allowed = r.failed;
+      const text2 = `${r.i + 1} · ${esc(r.key.note || "密钥")} ${esc(maskKey(r.key.value))}${r.i === g.p.keyIndex ? "（本配置已选）" : ""}
+                <small>${r.status}${!allowed ? " · 保留" : linkNote(g, r) ? " · " + linkNote(g, r) : ""}</small>`;
       if (whole) return `<span class="avm-clean-detail">${text2}</span>`;
       return allowed ? choice(g.g + "-" + r.i, r.picked, text2) : `<div class="avm-clean-keep"><i class="fa-solid fa-lock" aria-hidden="true"></i><span>${text2}</span></div>`;
     }).join("");
@@ -4219,7 +4247,7 @@ function cleanupView(job) {
   };
   return header + `<div class="avm-clean">
         <div class="avm-clean-tabs">${[["keys", "只删密钥"], ["whole", "连地址一起删"]].map(([v, l]) => `<button class="avm-btn ${job.mode === v ? "is-primary" : ""}" data-act="clean-mode" data-mode="${v}">${l}</button>`).join("")}</div>
-        <div class="avm-hint">已测 ${job.done} 把 · ${whole ? "点整张卡片选择。只列出所有密钥都测试失败的配置。删除后地址和密钥都会移除。" : "点密钥所在行选择，地址会保留。带锁的密钥不会删除。"}<br>默认只选${whole ? "所有密钥都验证失败（401）的配置" : "验证失败（401）的密钥"}。全选会包含限流、超时等其他失败项，请核对后再删。</div>
+        <div class="avm-hint">已测 ${job.done} 把 · ${whole ? "点整张卡片选择。只列出所有密钥都测试失败的配置。删除后地址和密钥都会移除。" : "点密钥所在行选择，地址会保留。带锁的密钥不会删除。"}<br>有关联记录的项需手动选。默认只选${whole ? "所有密钥都验证失败（401）的配置" : "验证失败（401）的密钥"}。全选包括有关联记录和被限流的失败项。</div>
         ${rows.map(group).join("") || "<p>没有符合条件的项目。</p>"}
         </div>
         <div class="avm-batch-foot">
@@ -4608,6 +4636,74 @@ function initPresetProtection(context) {
   return cleanup;
 }
 
+// notice.json
+var notice_default = {
+  notices: [
+    {
+      id: "0.2.21",
+      version: "0.2.21",
+      major: false,
+      title: "首页切换模型和密钥、批量清理",
+      date: "2026-12-29",
+      content: "## 首页操作\n- 点「当前模型」切换正在使用的模型。其他配置可点「默认模型」，提前选好下次要用的模型。\n- 同一地址手动添加多把密钥后，点密钥左侧的双箭头就能切换。只有一把时不显示切换按钮。\n- 在「标签」栏填好标签并保存，首页自动显示筛选按钮。备注仍可搜索。\n\n## 批量删除\n- 点「批量删除」里的「测试并清理密钥」，可选「只删密钥」或「连地址一起删」。只删密钥时，即使删完最后一把，地址也会保留。\n- 修复以前填过地址就被误判为密钥正在使用的问题。测试失败的密钥即使有关联记录也能手动选中。删除只影响管理器，酒馆和插件里保存的密钥不会被删除或切换。\n- 点整行即可勾选或取消。全选会包含限流、超时等可能暂时不可用的密钥，删除前请核对。测试通过的密钥不会被清理。\n- 批量删除支持跨页选择和一次删除全部配置。确认后才删除，删除后 8 秒内可撤销。\n\n## 设置与扫描\n- 发现新密钥时，可直接选「先问我」「自动保存」或「不自动保存」。选最后一项仍可手动扫描。\n- 疑似重复配置移到扫描结果里核对。尾号相同的密钥可以按名称和编号分别选择。\n- 简化设置说明和报错提示，保留「换聊天预设时不换模型和密钥」和「打开酒馆时自动重连」。\n\n## 问题修复\n- 减少手机搜索时的焦点丢失和面板跳动，去掉搜索框内层方框和排序按钮的白底。\n- 修复批量选择时快速翻页可能误选其他卡片的问题。\n- 修复从备份恢复配置后，再点旧的「撤销」会多出重复配置的问题。\n- 设置里的「更新日志」可以直接查看随插件安装的记录。"
+    },
+    {
+      id: "0.2.19",
+      version: "0.2.19",
+      major: false,
+      title: "通用钥匙API管理器 0.2.19",
+      date: "2026-12-20",
+      content: "## 修复\n- 扫描「仅保存模型」时，保存名下方会显示当前密钥备注或代理预设名。两个名字相同时只显示一次。\n- 导入后，在管理器和填入配置的列表里都可以按备注搜索。\n- 保留「2026-12 主力卡」这样的手写备注，不再把它当成自动日期。"
+    },
+    {
+      id: "0.2.18",
+      version: "0.2.18",
+      major: false,
+      title: "通用钥匙API管理器 0.2.18",
+      date: "2026-12-20",
+      content: "## 修复\n- 修复 TauriTavern「仅保存模型」扫描后只显示 OpenAI 等服务名的问题。现在按保存名列出模型，共用密钥的模型也能分别勾选。\n- 旧配置若显示「可补全」，勾选后导入可补上保存名和模型。手动起的名字会保留。\n- 找不到原密钥或代理预设时会提示原因。清理重复密钥时会保留这些模型引用的记录。"
+    },
+    {
+      id: "0.2.17",
+      version: "0.2.17",
+      major: false,
+      title: "通用钥匙API管理器 0.2.17",
+      date: "2026-12-15",
+      content: "## 修复\n- 修复窗口变矮或横屏弹出键盘后，关闭按钮跑到屏幕上方、管理器误报被遮挡的问题。\n- 修复部分美化把按钮撑宽，导致窄屏上无法点到关闭按钮的问题。"
+    },
+    {
+      id: "0.2.16",
+      version: "0.2.16",
+      major: false,
+      title: "通用钥匙API管理器 0.2.16",
+      date: "2026-12-15",
+      content: "## 修复\n- 在「选择模型」页面点外侧关闭管理器后，再次打开会回到编辑页，保留未保存的修改。\n- 打开模型列表时从横屏切回竖屏，不再误报「当前页面遮住了管理器」。\n- 修复部分美化的延迟显示动画导致管理器刚打开就自动关闭的问题。"
+    },
+    {
+      id: "0.2.0",
+      version: "0.2.0",
+      major: true,
+      title: "通用钥匙API管理器 0.2.0",
+      date: "2026-11-06",
+      content: "## 新功能\n- 改名为「通用钥匙API管理器」\n- 已绑定的位置会显示插件名和路径，可以改名、写备注\n- 在管理器里改密钥，已绑定的插件会跟着更新\n- 模型列表改成单独一层，选起来更方便\n\n## 修复\n- 手机浏览器不再每次弹「要保存密码吗」\n- 更多脚本的输入框能被记录到已绑定列表"
+    }
+  ]
+};
+
+// manifest.json
+var manifest_default = {
+  display_name: "通用钥匙API管理器",
+  loading_order: 100,
+  requires: [],
+  optional: [],
+  js: "index.js",
+  css: "style.css",
+  author: "z7371982-ui",
+  version: "0.2.21",
+  homePage: "https://github.com/z7371982-ui/st-api-vault",
+  update_branch: "main"
+};
+
 // src/update.js
 var TITLE2 = "通用钥匙API管理器";
 var TIMEOUT2 = 8e3;
@@ -4616,7 +4712,7 @@ var FOLDER = decodeURIComponent(extensionRoot.pathname.split("/").filter(Boolean
 var ctx8 = null;
 var git = null;
 var gitLocal = "";
-var state = { local: "", remote: "", updatable: false, notices: [], checked: false, deferred: false, error: "", busy: false, at: 0 };
+var state = { local: manifest_default.version, remote: "", updatable: false, notices: [], checked: false, deferred: false, error: "", busy: false, at: 0 };
 var running = null;
 var runningManual = false;
 var queuedManual = null;
@@ -4892,7 +4988,12 @@ async function runUpdate() {
   }
 }
 async function showChangelog() {
-  const body = state.notices.length ? state.notices.map((n) => `<section class="avm-notice-item">
+  const entries = new Map(state.notices.map((n) => [n.id, n]));
+  for (const n of normNotices(notice_default)) {
+    if (n.version === manifest_default.version || !entries.has(n.id)) entries.set(n.id, n);
+  }
+  const notices = [...entries.values()].sort((a, b) => compareVersions(b.version, a.version));
+  const body = notices.length ? notices.map((n) => `<section class="avm-notice-item">
             <div class="avm-notice-title">${esc(n.title || n.version)} <small>${esc([n.version, n.date].filter(Boolean).join(" · "))}</small></div>
             <div class="avm-notice-body">${renderNotice(n.content)}</div>
         </section>`).join("") : "<p>还没有公告，或者暂时连不上 GitHub。</p>";
@@ -6515,7 +6616,8 @@ async function onClick(e) {
       const n = groups.reduce((sum, g) => sum + (whole ? g.rows.length : keyPlan(g).count), 0);
       const lines = groups.slice(0, 6).map((g) => g.p.name + " · " + (whole ? "整条删除" : keyPlan(g).next));
       const caution = groups.some((g) => g.rows.some((r) => r.failed && !r.denied && (whole || r.picked))) ? "注意：选中了可能只是限流、超时或无权限的密钥，稍后可能还能用。\n" : "";
-      if (!window.confirm(caution + (whole ? "确认连地址一起删除 " + groups.length + " 条配置、共 " + n + " 把密钥？" : "确认只删除 " + n + " 把密钥？所有地址保留。") + "\n" + lines.join("\n") + (groups.length > 6 ? "\n…" : "") + "\n只改管理器，不删除酒馆或其他插件里保存的数据。")) return;
+      const linked = groups.some((g) => g.rows.some((r) => (whole || r.picked) && linkNote(g, r))) ? "选中项有关联记录。只清除管理器中的对应关联，酒馆和插件里的密钥不会删除或切换。\n" : "";
+      if (!window.confirm(linked + caution + (whole ? "确认连地址一起删除 " + groups.length + " 条配置、共 " + n + " 把密钥？" : "确认只删除 " + n + " 把密钥？所有地址保留。") + "\n" + lines.join("\n") + (groups.length > 6 ? "\n…" : "") + "\n只改管理器，不删除酒馆或其他插件里保存的数据。")) return;
       if (!unchanged(groups)) {
         cleanup2.changed = true;
         return render2();
